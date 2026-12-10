@@ -1,0 +1,417 @@
+"use client";
+import { useState } from "react";
+import {
+  CheckIcon,
+  CopyIcon,
+  ExternalIcon,
+  MailIcon,
+  RefreshIcon,
+  SendIcon,
+  SpinnerIcon,
+  TableIcon,
+} from "./Icons";
+import { countWords, formatFullEmail } from "./helpers";
+
+export default function ComposerPanel({
+  lead,
+  mail,
+  isBusy,
+  isSent,
+  isSending,
+  senderEmail,
+  onOpenSettings,
+  onGenerate,
+  onPatch,
+  onSend,
+  onCopySuccess,
+}) {
+  const [viewMode, setViewMode] = useState("edit");
+  const [showRaw, setShowRaw] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  if (!lead) {
+    return (
+      <section className="detail-pane">
+        <div className="detail-empty">
+          <h3>Select a lead</h3>
+          <p>
+            Choose a row from the list on the left to view spreadsheet details, run web
+            research, and draft an email.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  const wordCount = countWords(mail?.body);
+  const rawEntries = Object.entries(lead.raw || {}).filter(
+    ([, val]) => String(val).trim() !== ""
+  );
+
+  async function handleCopy() {
+    if (!mail) return;
+    const text = `Subject: ${mail.subject}\n\n${formatFullEmail(mail)}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      onCopySuccess?.();
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard blocked
+    }
+  }
+
+  return (
+    <section className="detail-pane">
+      <div className="detail-header">
+        <div>
+          <h2 className="detail-title">{lead.name || lead.email || "Untitled lead"}</h2>
+          <div className="detail-meta">
+            {lead.email ? (
+              <span className="mono-email">{lead.email}</span>
+            ) : (
+              <span>No email address found</span>
+            )}
+            {lead.address && (
+              <>
+                <span>·</span>
+                <span>{lead.address}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="detail-actions">
+          {rawEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowRaw((s) => !s)}
+            >
+              <TableIcon size={14} />
+              {showRaw ? "Hide row" : "Row data"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={!lead.email || isBusy}
+            onClick={() => onGenerate(lead)}
+          >
+            {isBusy ? (
+              <>
+                <SpinnerIcon size={14} />
+                Researching…
+              </>
+            ) : mail ? (
+              <>
+                <RefreshIcon size={14} />
+                Regenerate
+              </>
+            ) : (
+              "Research & write email"
+            )}
+          </button>
+        </div>
+      </div>
+
+      <div className="detail-body">
+        {showRaw && rawEntries.length > 0 && (
+          <div className="raw-box">
+            <div className="raw-grid">
+              {rawEntries.map(([k, v]) => (
+                <div key={k}>
+                  <div className="raw-key">{k}</div>
+                  <div className="raw-val">{v}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {isBusy && !mail && (
+          <div className="loading-box">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginBottom: 12,
+                fontSize: 13,
+                fontWeight: 500,
+                color: "var(--ink-body)",
+              }}
+            >
+              <SpinnerIcon size={14} />
+              Looking up website &amp; drafting email…
+            </div>
+            <div className="skeleton-line" style={{ width: "58%" }} />
+            <div className="skeleton-line" style={{ width: "86%" }} />
+            <div className="skeleton-line" style={{ width: "72%", marginBottom: 0 }} />
+          </div>
+        )}
+
+        {!isBusy && !mail && (
+          <div className="detail-empty" style={{ padding: "56px 20px" }}>
+            <h3>{lead.email ? "No draft yet" : "Missing email address"}</h3>
+            <p style={{ marginBottom: lead.email ? 16 : 0 }}>
+              {lead.email
+                ? "Run web research on this company to identify relevant needs and draft a tailored email."
+                : "This row does not contain a valid email address."}
+            </p>
+            {lead.email && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onGenerate(lead)}
+              >
+                Research &amp; write email
+              </button>
+            )}
+          </div>
+        )}
+
+        {mail && (
+          <>
+            <div className="research-box">
+              <div className="research-meta">
+                <div className="research-meta-left">
+                  <span>
+                    <strong>Business:</strong> {mail.detected_business_type || "Unknown"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    <strong>Confidence:</strong> {mail.confidence || "low"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {mail.research?.site_url && (
+                    <a
+                      href={mail.research.site_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 500 }}
+                    >
+                      website{mail.research.site_source ? ` (${mail.research.site_source})` : ""}
+                      <ExternalIcon size={12} />
+                    </a>
+                  )}
+                  {mail.research && mail.research.site_status !== "ok" && (
+                    <span
+                      className={
+                        mail.research.site_status === "blocked" ||
+                        mail.research.site_status === "unreachable"
+                          ? "status-indicator status-working"
+                          : "status-indicator status-none"
+                      }
+                      style={{ marginTop: 0 }}
+                    >
+                      {mail.research.site_url ? "· " : ""}website {mail.research.site_status}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="research-kv">
+                <div className="research-label">Observed needs</div>
+                <div className="tag-list">
+                  {(mail.detected_needs || []).length > 0 ? (
+                    mail.detected_needs.map((n, i) => (
+                      <span key={i} className="tag-neutral">
+                        {n}
+                      </span>
+                    ))
+                  ) : (
+                    <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>None noted</span>
+                  )}
+                </div>
+
+                <div className="research-label">Recommended</div>
+                <div className="tag-list">
+                  {(mail.recommended_services || []).length > 0 ? (
+                    mail.recommended_services.map((s, i) => (
+                      <span key={i} className="tag-accent">
+                        {s}
+                      </span>
+                    ))
+                  ) : (
+                    <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>General intro</span>
+                  )}
+                </div>
+
+                {mail.observation && mail.observation !== "none" && (
+                  <>
+                    <div className="research-label">Observation</div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-body)", paddingTop: 2 }}>
+                      {mail.observation}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="composer-bar">
+              <div className="underline-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "edit"}
+                  className={`u-tab${viewMode === "edit" ? " active" : ""}`}
+                  onClick={() => setViewMode("edit")}
+                >
+                  Write
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "preview"}
+                  className={`u-tab${viewMode === "preview" ? " active" : ""}`}
+                  onClick={() => setViewMode("preview")}
+                >
+                  Preview
+                </button>
+              </div>
+              <div className="word-count tabular">{wordCount} words</div>
+            </div>
+
+            {viewMode === "edit" ? (
+              <div>
+                <div className="field-grid">
+                  <div className="field">
+                    <label htmlFor="subject-input">
+                      Subject <span>{(mail.subject || "").length} chars</span>
+                    </label>
+                    <input
+                      id="subject-input"
+                      type="text"
+                      className="input"
+                      value={mail.subject || ""}
+                      onChange={(e) => onPatch(lead.id, "subject", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="preview-input">
+                      Preview text <span>Inbox snippet</span>
+                    </label>
+                    <input
+                      id="preview-input"
+                      type="text"
+                      className="input"
+                      value={mail.preview_text || ""}
+                      onChange={(e) => onPatch(lead.id, "preview_text", e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="greeting-input">Greeting</label>
+                  <input
+                    id="greeting-input"
+                    type="text"
+                    className="input"
+                    value={mail.greeting || ""}
+                    onChange={(e) => onPatch(lead.id, "greeting", e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="body-input">Body</label>
+                  <textarea
+                    id="body-input"
+                    className="textarea"
+                    value={mail.body || ""}
+                    onChange={(e) => onPatch(lead.id, "body", e.target.value)}
+                  />
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="sig-input">Signature</label>
+                  <textarea
+                    id="sig-input"
+                    className="textarea textarea-sig"
+                    value={mail.signature || ""}
+                    onChange={(e) => onPatch(lead.id, "signature", e.target.value)}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="preview-box">
+                <div className="preview-head">
+                  <div className="preview-subject">{mail.subject || "(No subject)"}</div>
+                  {mail.preview_text && (
+                    <div className="preview-snippet">{mail.preview_text}</div>
+                  )}
+                  {senderEmail && (
+                    <div className="preview-to">From: {senderEmail}</div>
+                  )}
+                  <div className="preview-to">To: {lead.email}</div>
+                </div>
+                <div className="preview-content">
+                  <div>{mail.greeting}</div>
+                  <div style={{ marginTop: 14 }}>{mail.body}</div>
+                  {mail.signature && <div className="preview-sig">{mail.signature}</div>}
+                </div>
+              </div>
+            )}
+
+            <div className="composer-footer">
+              <div className="footer-group">
+                <button type="button" className="btn btn-secondary" onClick={handleCopy}>
+                  {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                  {copied ? "Copied" : "Copy email"}
+                </button>
+                <a
+                  href={`mailto:${lead.email}?subject=${encodeURIComponent(
+                    mail.subject || ""
+                  )}&body=${encodeURIComponent(formatFullEmail(mail))}`}
+                  className="btn btn-secondary"
+                >
+                  <MailIcon size={14} />
+                  Open in mail app
+                </a>
+              </div>
+
+              <div className="footer-group">
+                {senderEmail ? (
+                  <span className="mono-email" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                    From: {senderEmail}
+                  </span>
+                ) : (
+                  onOpenSettings && (
+                    <button type="button" className="link-btn" style={{ fontSize: 12.5 }} onClick={onOpenSettings}>
+                      Set sender email
+                    </button>
+                  )
+                )}
+                {isSent && (
+                  <span className="status-indicator status-sent" style={{ marginRight: 6 }}>
+                    <span className="dot" />
+                    Sent
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isSending || !lead.email}
+                  onClick={() => onSend(lead, mail)}
+                >
+                  {isSending ? (
+                    <>
+                      <SpinnerIcon size={14} />
+                      Sending…
+                    </>
+                  ) : (
+                    <>
+                      <SendIcon size={14} />
+                      {isSent ? "Send again via SMTP" : "Send via SMTP"}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

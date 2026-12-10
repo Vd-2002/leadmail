@@ -18,7 +18,7 @@ export default function ComposerPanel({
   isBusy,
   isSent,
   isSending,
-  senderEmail,
+  gmailStatus,
   onOpenSettings,
   onGenerate,
   onPatch,
@@ -341,8 +341,8 @@ export default function ComposerPanel({
                   {mail.preview_text && (
                     <div className="preview-snippet">{mail.preview_text}</div>
                   )}
-                  {senderEmail && (
-                    <div className="preview-to">From: {senderEmail}</div>
+                  {gmailStatus?.connected && gmailStatus?.email && (
+                    <div className="preview-to">From: {gmailStatus.email}</div>
                   )}
                   <div className="preview-to">To: {lead.email}</div>
                 </div>
@@ -372,16 +372,21 @@ export default function ComposerPanel({
               </div>
 
               <div className="footer-group">
-                {senderEmail ? (
+                {gmailStatus?.connected && gmailStatus?.email ? (
                   <span className="mono-email" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                    From: {senderEmail}
+                    From: {gmailStatus.email}
                   </span>
                 ) : (
-                  onOpenSettings && (
-                    <button type="button" className="link-btn" style={{ fontSize: 12.5 }} onClick={onOpenSettings}>
-                      Set sender email
-                    </button>
-                  )
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ fontSize: 12.5 }}
+                    onClick={onOpenSettings}
+                  >
+                    {gmailStatus?.needs_reconnect
+                      ? "Gmail authorization expired — reconnect in Settings"
+                      : "Connect your Gmail account in Settings to send"}
+                  </button>
                 )}
                 {isSent && (
                   <span className="status-indicator status-sent" style={{ marginRight: 6 }}>
@@ -392,7 +397,12 @@ export default function ComposerPanel({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={isSending || !lead.email}
+                  disabled={isSending || !lead.email || !gmailStatus?.connected}
+                  title={
+                    !gmailStatus?.connected
+                      ? "Connect your Gmail account in Settings to send emails"
+                      : undefined
+                  }
                   onClick={() => onSend(lead, mail)}
                 >
                   {isSending ? (
@@ -403,7 +413,7 @@ export default function ComposerPanel({
                   ) : (
                     <>
                       <SendIcon size={14} />
-                      {isSent ? "Send again via SMTP" : "Send via SMTP"}
+                      {isSent ? "Send again via Gmail" : "Send via Gmail"}
                     </>
                   )}
                 </button>

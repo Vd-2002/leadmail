@@ -1,102 +1,24 @@
-import io
-import json
-import logging
-import os
-import re
-import sys
-import uuid
-from contextlib import asynccontextmanager
-from pathlib import Path
-from urllib.parse import quote, urlparse
-
-_BACKEND_DIR = str(Path(__file__).resolve().parent)
-if _BACKEND_DIR not in sys.path:
-    sys.path.insert(0, _BACKEND_DIR)
+import io, json, os, re, smtplib, ssl
+from contextlib import contextmanager
+from email.message import EmailMessage
+from email.utils import formataddr
+from urllib.parse import urlparse
 
 import anthropic
 import httpx
 import pandas as pd
 from bs4 import BeautifulSoup
-from ddgs import DDGS
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from ddgs import DDGS
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 load_dotenv()
-
-from db import get_conn, init_db  # noqa: E402
-from gmail_oauth import (  # noqa: E402
-    build_google_auth_url,
-    complete_google_callback,
-    consume_oauth_state,
-    disconnect_google,
-    get_google_status,
-    send_gmail_message,
-    test_gmail_connection,
-)
-from google_login import (  # noqa: E402
-    build_google_login_url,
-    complete_google_login,
-    consume_login_exchange_code,
-    consume_login_state,
-    create_login_exchange_code,
-)
-from security import (  # noqa: E402
-    SESSION_COOKIE_NAME,
-    SESSION_TTL_SECONDS,
-    create_session_token,
-    extract_session_token,
-    hash_password,
-    is_https_request,
-    verify_password,
-    verify_session_token,
-)
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("leadmail")
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    try:
-        init_db()
-    except Exception as exc:
-        logger.warning("Startup DB initialization skipped or failed: %s", exc)
-    yield
-
-
-app = FastAPI(title="LeadMail API", lifespan=lifespan)
-
-
-def _allowed_origins() -> list[str]:
-    origins = []
-    frontend_url = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
-    if frontend_url:
-        origins.append(frontend_url)
-    extra = (os.getenv("CORS_ORIGINS") or "").strip()
-    for item in extra.split(","):
-        cleaned = item.strip().rstrip("/")
-        if cleaned and cleaned not in origins:
-            origins.append(cleaned)
-    if not origins or any("localhost" in o or "127.0.0.1" in o for o in origins):
-        for local in ("http://localhost:3000", "http://127.0.0.1:3000"):
-            if local not in origins:
-                origins.append(local)
-    return origins
-
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_origins(),
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="LeadMail API")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-STRICT_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 FREE_MAIL = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "rediffmail.com", "proton.me"}
 NAME_HINTS = ("company", "business", "organization", "organisation", "firm", "name", "client", "shop")
 ADDR_HINTS = ("address", "city", "location", "area", "state", "place")
@@ -106,312 +28,6 @@ BROWSER_UA = {
                   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
-
-
-def get_frontend_url() -> str:
-    return (os.getenv("FRONTEND_URL") or "http://localhost:3000").strip().rstrip("/")
-
-
-# ---------- Auth helpers ----------
-def _set_session_cookie(response: Response, request: Request, user_id: str, email: str):
-    token = create_session_token(user_id, email)
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        max_age=SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="lax",
-        secure=is_https_request(request),
-        path="/",
-    )
-
-
-def get_optional_user(request: Request) -> dict | None:
-    token = extract_session_token(request)
-    if not token:
-        return None
-    payload = verify_session_token(token)
-    if not payload:
-        return None
-    try:
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, email, name, created_at FROM users WHERE id = %s",
-                    (payload["uid"],),
-                )
-                return cur.fetchone()
-    except HTTPException:
-        return None
-
-
-def get_current_user(request: Request) -> dict:
-    token = extract_session_token(request)
-    if not token:
-        raise HTTPException(401, "Please sign in to your LeadMail account.")
-    payload = verify_session_token(token)
-    if not payload:
-        raise HTTPException(401, "Your session expired. Please sign in again.")
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, email, name, created_at FROM users WHERE id = %s",
-                (payload["uid"],),
-            )
-            user = cur.fetchone()
-    if not user:
-        raise HTTPException(401, "Account not found. Please sign in again.")
-    return user
-
-
-# ---------- Health & Auth endpoints ----------
-@app.get("/api/health")
-def health():
-    return {
-        "ok": True,
-        "database_configured": bool((os.getenv("DATABASE_URL") or "").strip()),
-        "google_oauth_configured": bool(
-            (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
-            and (os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
-            and (os.getenv("GOOGLE_REDIRECT_URI") or "").strip()
-        ),
-    }
-
-
-class RegisterReq(BaseModel):
-    email: str
-    password: str
-    name: str = ""
-
-
-class LoginReq(BaseModel):
-    email: str
-    password: str
-
-
-@app.post("/api/auth/register")
-def register(req: RegisterReq, request: Request, response: Response):
-    email = (req.email or "").strip().lower()
-    name = (req.name or "").strip()
-    password = req.password or ""
-    if not STRICT_EMAIL_RE.match(email):
-        raise HTTPException(400, "Please enter a valid email address.")
-    if len(password) < 8:
-        raise HTTPException(400, "Password must be at least 8 characters.")
-
-    user_id = str(uuid.uuid4())
-    pw_hash = hash_password(password)
-
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id FROM users WHERE email = %s", (email,))
-            if cur.fetchone():
-                raise HTTPException(409, "An account with this email already exists.")
-            cur.execute(
-                """
-                INSERT INTO users (id, email, name, password_hash)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id, email, name
-                """,
-                (user_id, email, name, pw_hash),
-            )
-            user = cur.fetchone()
-            if name:
-                cur.execute(
-                    """
-                    INSERT INTO user_settings (user_id, sender_name)
-                    VALUES (%s, %s)
-                    ON CONFLICT (user_id) DO NOTHING
-                    """,
-                    (user_id, name),
-                )
-
-    _set_session_cookie(response, request, user["id"], user["email"])
-    return {"user": user}
-
-
-@app.post("/api/auth/login")
-def login(req: LoginReq, request: Request, response: Response):
-    email = (req.email or "").strip().lower()
-    password = req.password or ""
-    if not email or not password:
-        raise HTTPException(400, "Email and password are required.")
-
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, email, name, password_hash, auth_provider FROM users WHERE email = %s",
-                (email,),
-            )
-            user = cur.fetchone()
-
-    if user and not user.get("password_hash") and user.get("auth_provider") == "google":
-        raise HTTPException(
-            401,
-            "This account uses Google Sign-In. Click 'Continue with Google' to sign in.",
-        )
-
-    if not user or not verify_password(password, user["password_hash"] or ""):
-        raise HTTPException(401, "Invalid email or password.")
-
-    _set_session_cookie(response, request, user["id"], user["email"])
-    return {"user": {"id": user["id"], "email": user["email"], "name": user["name"]}}
-
-
-@app.post("/api/auth/logout")
-def logout(request: Request, response: Response):
-    response.delete_cookie(
-        key=SESSION_COOKIE_NAME,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=is_https_request(request),
-    )
-    return {"ok": True}
-
-
-@app.get("/api/auth/me")
-def auth_me(user: dict = Depends(get_current_user)):
-    return {
-        "user": {
-            "id": user["id"],
-            "email": user["email"],
-            "name": user["name"],
-        }
-    }
-
-
-# ---------- Google Sign-In (OpenID Connect) endpoints ----------
-class ExchangeReq(BaseModel):
-    code: str
-
-
-@app.get("/api/auth/google/login")
-def google_login_start(mode: str = Query(default="redirect")):
-    auth_url = build_google_login_url()
-    if mode == "json":
-        return {"authorization_url": auth_url}
-    return RedirectResponse(url=auth_url, status_code=302)
-
-
-@app.get("/api/auth/google/login/callback")
-def google_login_callback(
-    request: Request,
-    code: str | None = None,
-    state: str | None = None,
-    error: str | None = None,
-):
-    frontend = get_frontend_url()
-
-    def redirect_error(reason: str) -> RedirectResponse:
-        return RedirectResponse(
-            url=f"{frontend}/?auth_error={quote(reason)}",
-            status_code=302,
-        )
-
-    state_row = consume_login_state(state or "")
-
-    if error:
-        if error == "access_denied":
-            return redirect_error("cancelled")
-        return redirect_error("oauth_failed")
-
-    if not code or not state_row:
-        return redirect_error("invalid_state")
-
-    try:
-        user = complete_google_login(code=code, state_row=state_row)
-        exchange_code = create_login_exchange_code(user["id"])
-    except ValueError as exc:
-        return redirect_error(str(exc))
-    except HTTPException:
-        return redirect_error("server_error")
-    except Exception as exc:
-        logger.error("Unexpected Google login callback error: %s", type(exc).__name__)
-        return redirect_error("server_error")
-
-    resp = RedirectResponse(url=f"{frontend}/?login_code={quote(exchange_code)}", status_code=302)
-    _set_session_cookie(resp, request, user["id"], user["email"])
-    return resp
-
-
-@app.post("/api/auth/google/exchange")
-def google_login_exchange(req: ExchangeReq, request: Request, response: Response):
-    user = consume_login_exchange_code((req.code or "").strip())
-    if not user:
-        raise HTTPException(401, "Google sign-in session expired. Please try again.")
-    _set_session_cookie(response, request, user["id"], user["email"])
-    return {"user": user}
-
-
-# ---------- Google OAuth 2.0 endpoints (Connect Gmail) ----------
-@app.get("/api/auth/google")
-def google_auth_start(
-    mode: str = Query(default="redirect"),
-    user: dict = Depends(get_current_user),
-):
-    auth_url = build_google_auth_url(user["id"])
-    if mode == "json":
-        return {"authorization_url": auth_url}
-    return RedirectResponse(url=auth_url, status_code=302)
-
-
-@app.get("/api/auth/google/callback")
-def google_auth_callback(
-    request: Request,
-    code: str | None = None,
-    state: str | None = None,
-    error: str | None = None,
-):
-    frontend = get_frontend_url()
-
-    def redirect_error(reason: str) -> RedirectResponse:
-        return RedirectResponse(
-            url=f"{frontend}/?tab=settings&gmail_error={quote(reason)}",
-            status_code=302,
-        )
-
-    state_row = consume_oauth_state(state or "")
-
-    if error:
-        if error == "access_denied":
-            return redirect_error("cancelled")
-        return redirect_error("oauth_failed")
-
-    if not code or not state_row:
-        return redirect_error("invalid_state")
-
-    # If session cookie is present on callback (same-origin), ensure it matches the user who started OAuth.
-    session_user = get_optional_user(request)
-    if session_user and session_user["id"] != state_row["user_id"]:
-        return redirect_error("session_mismatch")
-
-    try:
-        complete_google_callback(code=code, state_row=state_row)
-    except ValueError as exc:
-        return redirect_error(str(exc))
-    except HTTPException:
-        return redirect_error("server_error")
-    except Exception as exc:
-        logger.error("Unexpected OAuth callback error: %s", type(exc).__name__)
-        return redirect_error("server_error")
-
-    return RedirectResponse(url=f"{frontend}/?tab=settings&gmail=connected", status_code=302)
-
-
-@app.get("/api/auth/google/status")
-def google_auth_status(user: dict = Depends(get_current_user)):
-    return get_google_status(user["id"])
-
-
-@app.delete("/api/auth/google/disconnect")
-def google_auth_disconnect(user: dict = Depends(get_current_user)):
-    return disconnect_google(user["id"])
-
-
-@app.post("/api/auth/google/test")
-def google_auth_test(user: dict = Depends(get_current_user)):
-    return test_gmail_connection(user["id"])
 
 
 # ---------- helpers ----------
@@ -461,12 +77,8 @@ async def upload(file: UploadFile = File(...)):
             "email": emails[0] if emails else "",
             "raw": cells,
         })
-    return {
-        "columns": list(df.columns),
-        "total": len(leads),
-        "with_email": sum(1 for l in leads if l["email"]),
-        "leads": leads,
-    }
+    return {"columns": list(df.columns), "total": len(leads),
+            "with_email": sum(1 for l in leads if l["email"]), "leads": leads}
 
 
 # ---------- 2. Web research ----------
@@ -477,7 +89,7 @@ def fetch_site_summary(url: str):
     except Exception:
         return "", "unreachable"
     if r.status_code in (401, 403, 429, 503):
-        return "", "blocked"
+        return "", "blocked"  # bot protection (Cloudflare etc.)
     if r.status_code >= 400:
         return "", "unreachable"
     soup = BeautifulSoup(r.text, "html.parser")
@@ -488,11 +100,12 @@ def fetch_site_summary(url: str):
     desc = meta["content"].strip() if meta and meta.get("content") else ""
     body = " ".join(soup.get_text(" ").split())[:1500]
     if not (title or desc or body):
-        return "", "blocked"
+        return "", "blocked"  # empty page, usually JS-only or protected
     return f"TITLE: {title}\nDESCRIPTION: {desc}\nTEXT: {body}", "ok"
 
 
 def research(lead: dict) -> dict:
+    # The business's OWN website comes only from trusted sources, never from a random search hit.
     site_url, site_source = None, None
     domain = lead["email"].split("@")[-1].lower() if lead.get("email") else ""
     if lead.get("website"):
@@ -504,6 +117,7 @@ def research(lead: dict) -> dict:
     if site_url:
         site_info, site_status = fetch_site_summary(site_url)
 
+    # Web search is only supporting context and is clearly marked unverified.
     name = (lead.get("name") or "").strip()
     host = urlparse(site_url).netloc.replace("www.", "") if site_url else ""
     query = f'"{name}" {host}'.strip() if host else " ".join(x for x in [name, lead.get("address")] if x).strip()
@@ -516,15 +130,8 @@ def research(lead: dict) -> dict:
         pass
     snippets = "\n".join(f"- {r.get('title','')}: {r.get('body','')} ({r.get('href','')})" for r in results)
 
-    return {
-        "query": query,
-        "site_url": site_url,
-        "site_source": site_source,
-        "site_status": site_status,
-        "has_website": site_status == "ok",
-        "snippets": snippets,
-        "site_info": site_info,
-    }
+    return {"query": query, "site_url": site_url, "site_source": site_source, "site_status": site_status,
+            "has_website": site_status == "ok", "snippets": snippets, "site_info": site_info}
 
 
 # ---------- 3. Needs detection + email writing ----------
@@ -557,7 +164,7 @@ class GenerateReq(BaseModel):
 def client():
     key = os.getenv("ANTHROPIC_API_KEY")
     if not key:
-        raise HTTPException(500, "ANTHROPIC_API_KEY missing in backend environment")
+        raise HTTPException(500, "ANTHROPIC_API_KEY missing in backend/.env")
     return anthropic.Anthropic(api_key=key)
 
 
@@ -606,49 +213,11 @@ STATUS_NOTE = {
 }
 
 
-def _load_user_settings_row(user_id: str) -> dict:
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT sender_name, sender_company, sender_tagline,
-                       sender_services, sender_website, sender_phone
-                FROM user_settings
-                WHERE user_id = %s
-                """,
-                (user_id,),
-            )
-            return cur.fetchone() or {}
-
-
-def _merged_sender_profile(user_id: str | None, override: dict | None = None) -> dict:
-    e = os.getenv
-    saved = _load_user_settings_row(user_id) if user_id else {}
-    ov = override or {}
-
-    def pick(key: str, env_key: str) -> str:
-        for src in (ov, saved):
-            val = src.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-        return (e(env_key) or "").strip()
-
-    return {
-        "sender_name": pick("sender_name", "SENDER_NAME"),
-        "sender_company": pick("sender_company", "SENDER_COMPANY"),
-        "sender_tagline": pick("sender_tagline", "SENDER_TAGLINE"),
-        "sender_services": pick("sender_services", "SENDER_SERVICES"),
-        "sender_website": pick("sender_website", "SENDER_WEBSITE"),
-        "sender_phone": pick("sender_phone", "SENDER_PHONE"),
-    }
-
-
 @app.post("/api/generate")
-def generate(req: GenerateReq, request: Request):
+def generate(req: GenerateReq):
     lead = req.lead
     info = research(lead)
-    session_user = get_optional_user(request)
-    cfg = _merged_sender_profile(session_user["id"] if session_user else None, req.sender)
+    cfg = merged_sender_config(req.sender)
 
     sender_name = cfg["sender_name"]
     sender_company = cfg["sender_company"]
@@ -715,9 +284,91 @@ def generate(req: GenerateReq, request: Request):
     return data
 
 
-# ---------- 4. Per-user profile settings (PostgreSQL) ----------
+# ---------- 4. Sender settings + SMTP ----------
+SETTINGS_PATH = os.path.join(os.path.dirname(__file__), "settings.json")
+
+
+def safe_port(val, default: int = 587) -> int:
+    try:
+        p = int(str(val).strip())
+        return p if 1 <= p <= 65535 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def load_saved_settings() -> dict:
+    if not os.path.exists(SETTINGS_PATH):
+        return {}
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings_file(data: dict):
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def merged_sender_config(override: dict | None = None) -> dict:
+    e = os.getenv
+    saved = load_saved_settings()
+    ov = override or {}
+
+    def pick(key: str, env_key: str, default: str = "") -> str:
+        for src in (ov, saved):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return (e(env_key) or "").strip() or default
+
+    smtp_pass = ""
+    for src_pass in (ov.get("smtp_pass"), saved.get("smtp_pass"), e("SMTP_PASS")):
+        if isinstance(src_pass, str) and src_pass:
+            smtp_pass = src_pass
+            break
+
+    raw_port = ov.get("smtp_port") or saved.get("smtp_port") or e("SMTP_PORT")
+    return {
+        "sender_name": pick("sender_name", "SENDER_NAME"),
+        "smtp_user": pick("smtp_user", "SMTP_USER"),
+        "smtp_pass": smtp_pass,
+        "smtp_host": pick("smtp_host", "SMTP_HOST", "smtp.gmail.com"),
+        "smtp_port": safe_port(raw_port, 587),
+        "sender_company": pick("sender_company", "SENDER_COMPANY"),
+        "sender_tagline": pick("sender_tagline", "SENDER_TAGLINE"),
+        "sender_services": pick("sender_services", "SENDER_SERVICES"),
+        "sender_website": pick("sender_website", "SENDER_WEBSITE"),
+        "sender_phone": pick("sender_phone", "SENDER_PHONE"),
+    }
+
+
+def public_settings_view() -> dict:
+    saved = load_saved_settings()
+    cfg = merged_sender_config()
+    return {
+        "sender_name": cfg["sender_name"],
+        "smtp_user": cfg["smtp_user"],
+        "smtp_host": cfg["smtp_host"],
+        "smtp_port": cfg["smtp_port"],
+        "sender_company": cfg["sender_company"],
+        "sender_tagline": cfg["sender_tagline"],
+        "sender_services": cfg["sender_services"],
+        "sender_website": cfg["sender_website"],
+        "sender_phone": cfg["sender_phone"],
+        "has_password": bool(cfg["smtp_pass"]),
+        "source": "saved" if saved else ("env" if os.getenv("SMTP_USER") else "none"),
+    }
+
+
 class SettingsReq(BaseModel):
     sender_name: str = ""
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int | str = 587
     sender_company: str = ""
     sender_tagline: str = ""
     sender_services: str = ""
@@ -726,88 +377,116 @@ class SettingsReq(BaseModel):
 
 
 @app.get("/api/settings")
-def get_settings(user: dict = Depends(get_current_user)):
-    profile = _merged_sender_profile(user["id"])
-    saved = _load_user_settings_row(user["id"])
-    return {
-        **profile,
-        "source": "saved" if saved else "default",
-    }
+def get_settings():
+    return public_settings_view()
 
 
 @app.post("/api/settings")
-def save_settings(req: SettingsReq, user: dict = Depends(get_current_user)):
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO user_settings (
-                    user_id, sender_name, sender_company, sender_tagline,
-                    sender_services, sender_website, sender_phone, updated_at
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-                ON CONFLICT (user_id) DO UPDATE SET
-                    sender_name = EXCLUDED.sender_name,
-                    sender_company = EXCLUDED.sender_company,
-                    sender_tagline = EXCLUDED.sender_tagline,
-                    sender_services = EXCLUDED.sender_services,
-                    sender_website = EXCLUDED.sender_website,
-                    sender_phone = EXCLUDED.sender_phone,
-                    updated_at = NOW()
-                """,
-                (
-                    user["id"],
-                    req.sender_name.strip(),
-                    req.sender_company.strip(),
-                    req.sender_tagline.strip(),
-                    req.sender_services.strip(),
-                    req.sender_website.strip(),
-                    req.sender_phone.strip(),
-                ),
-            )
-    return {
-        **_merged_sender_profile(user["id"]),
-        "source": "saved",
+def save_settings(req: SettingsReq):
+    existing = load_saved_settings()
+    smtp_user = req.smtp_user.strip()
+    smtp_pass = req.smtp_pass
+    # Keep previously saved password if user updates other fields without re-entering it
+    if not smtp_pass and existing.get("smtp_pass") and smtp_user == existing.get("smtp_user", ""):
+        smtp_pass = existing["smtp_pass"]
+
+    payload = {
+        "sender_name": req.sender_name.strip(),
+        "smtp_user": smtp_user,
+        "smtp_pass": smtp_pass,
+        "smtp_host": req.smtp_host.strip() or "smtp.gmail.com",
+        "smtp_port": safe_port(req.smtp_port, 587),
+        "sender_company": req.sender_company.strip(),
+        "sender_tagline": req.sender_tagline.strip(),
+        "sender_services": req.sender_services.strip(),
+        "sender_website": req.sender_website.strip(),
+        "sender_phone": req.sender_phone.strip(),
     }
+    save_settings_file(payload)
+    return public_settings_view()
 
 
 @app.delete("/api/settings")
-def reset_settings(user: dict = Depends(get_current_user)):
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM user_settings WHERE user_id = %s", (user["id"],))
-    return {
-        **_merged_sender_profile(user["id"]),
-        "source": "default",
-    }
+def reset_settings():
+    if os.path.exists(SETTINGS_PATH):
+        os.remove(SETTINGS_PATH)
+    return public_settings_view()
 
 
-# Backward-compatible endpoint alias: tests the current user's Gmail API connection.
-@app.post("/api/test-smtp")
-def test_smtp_compat(user: dict = Depends(get_current_user)):
-    return test_gmail_connection(user["id"])
-
-
-# ---------- 5. Gmail API Email Sending ----------
 class SendReq(BaseModel):
-    to: str | list[str]
+    to: str
     subject: str
     body: str
-    html_body: str | None = None
     sender_name: str | None = None
-    idempotency_key: str | None = None
+    smtp_user: str | None = None
+    smtp_pass: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int | str | None = None
+
+
+class TestSmtpReq(BaseModel):
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int | str = 587
+
+
+def resolve_smtp(req):
+    cfg = merged_sender_config({
+        "sender_name": getattr(req, "sender_name", None) or "",
+        "smtp_user": getattr(req, "smtp_user", None) or "",
+        "smtp_pass": getattr(req, "smtp_pass", None) or "",
+        "smtp_host": getattr(req, "smtp_host", None) or "",
+        "smtp_port": getattr(req, "smtp_port", None),
+    })
+    if not (cfg["smtp_user"] and cfg["smtp_pass"]):
+        raise HTTPException(400, "Sender email & password missing. Please configure them in Settings.")
+    return cfg
+
+
+@contextmanager
+def smtp_connection(host: str, port: int, user: str, password: str):
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=15, context=ctx) as s:
+            s.login(user, password)
+            yield s
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as s:
+            s.starttls(context=ctx)
+            s.login(user, password)
+            yield s
+
+
+@app.post("/api/test-smtp")
+def test_smtp(req: TestSmtpReq):
+    cfg = resolve_smtp(req)
+    try:
+        with smtp_connection(cfg["smtp_host"], cfg["smtp_port"], cfg["smtp_user"], cfg["smtp_pass"]):
+            pass
+    except Exception as ex:
+        raise HTTPException(502, f"SMTP connection failed: {ex}")
+    return {"ok": True, "email": cfg["smtp_user"]}
 
 
 @app.post("/api/send")
-def send(req: SendReq, user: dict = Depends(get_current_user)):
-    profile = _merged_sender_profile(user["id"])
-    sender_name = (req.sender_name or "").strip() or profile["sender_name"] or user.get("name", "")
-    return send_gmail_message(
-        user_id=user["id"],
-        to=req.to,
-        subject=req.subject,
-        body=req.body,
-        html_body=req.html_body,
-        sender_name=sender_name,
-        idempotency_key=req.idempotency_key,
-    )
+def send(req: SendReq):
+    to_addr = (req.to or "").strip()
+    if not to_addr:
+        raise HTTPException(400, "Recipient email is missing.")
+    cfg = resolve_smtp(req)
+    sender_name = cfg["sender_name"]
+    smtp_user = cfg["smtp_user"]
+
+    m = EmailMessage()
+    m["From"] = formataddr((sender_name, smtp_user)) if sender_name else smtp_user
+    m["Reply-To"] = smtp_user
+    m["To"] = to_addr
+    m["Subject"] = req.subject
+    m.set_content(req.body)
+    try:
+        with smtp_connection(cfg["smtp_host"], cfg["smtp_port"], smtp_user, cfg["smtp_pass"]) as s:
+            s.send_message(m)
+    except Exception as ex:
+        raise HTTPException(502, f"SMTP error: {ex}")
+    return {"ok": True, "from": smtp_user}

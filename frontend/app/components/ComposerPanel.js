@@ -20,6 +20,7 @@ export default function ComposerPanel({
   isSending,
   senderEmail,
   onOpenSettings,
+  onBackToList,
   onGenerate,
   onPatch,
   onSend,
@@ -82,6 +83,15 @@ export default function ComposerPanel({
         </div>
 
         <div className="detail-actions">
+          {onBackToList && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm mobile-back-btn"
+              onClick={onBackToList}
+            >
+              ← Leads
+            </button>
+          )}
           {rawEntries.length > 0 && (
             <button
               type="button"

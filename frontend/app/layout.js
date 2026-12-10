@@ -6,6 +6,11 @@ export const metadata = {
     "Upload a lead spreadsheet, research businesses online, and draft personalized outreach emails.",
 };
 
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
+
 export default function RootLayout({ children }) {
   return (
     <html lang="en">

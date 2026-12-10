@@ -38,9 +38,15 @@ export default function Home() {
   const [batchProgress, setBatchProgress] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [activeTab, setActiveTab] = useState("workspace");
+  const [mobilePane, setMobilePane] = useState("list");
   const [senderSettings, setSenderSettings] = useState({});
 
   const stopBatchRef = useRef(false);
+
+  function handleSelectLead(id) {
+    setSel(id);
+    setMobilePane("composer");
+  }
 
   useEffect(() => {
     let local = {};
@@ -483,11 +489,32 @@ export default function Home() {
               )}
             </div>
 
-            <div className="split-pane">
+            <div className="mobile-pane-bar" role="tablist" aria-label="Workspace view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobilePane === "list"}
+                className={`mobile-pane-tab${mobilePane === "list" ? " active" : ""}`}
+                onClick={() => setMobilePane("list")}
+              >
+                Leads ({filteredLeads.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobilePane === "composer"}
+                className={`mobile-pane-tab${mobilePane === "composer" ? " active" : ""}`}
+                onClick={() => setMobilePane("composer")}
+              >
+                Composer
+              </button>
+            </div>
+
+            <div className="split-pane" data-mobile-pane={mobilePane}>
               <LeadList
                 leads={filteredLeads}
                 selectedId={sel}
-                onSelect={setSel}
+                onSelect={handleSelectLead}
                 emails={emails}
                 busy={busy}
                 sentIds={sentIds}
@@ -505,6 +532,7 @@ export default function Home() {
                 isSending={activeLead ? Boolean(sending[activeLead.id]) : false}
                 senderEmail={senderSettings.smtp_user || ""}
                 onOpenSettings={() => setActiveTab("settings")}
+                onBackToList={() => setMobilePane("list")}
                 onGenerate={generateOne}
                 onPatch={patchEmail}
                 onSend={sendEmail}

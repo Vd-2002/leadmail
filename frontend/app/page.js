@@ -46,6 +46,9 @@ export default function Home() {
   function handleSelectLead(id) {
     setSel(id);
     setMobilePane("composer");
+    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
   useEffect(() => {

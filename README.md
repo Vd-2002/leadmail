@@ -30,7 +30,8 @@ npm run dev                                           # open http://localhost:30
 - `TOKEN_ENCRYPTION_KEY`: Long random secret (>= 16 chars) used for AES-256-GCM encryption of stored Gmail refresh tokens and session signing.
 - `GOOGLE_CLIENT_ID`: Google Cloud OAuth 2.0 Web Client ID.
 - `GOOGLE_CLIENT_SECRET`: Google Cloud OAuth 2.0 Web Client Secret.
-- `GOOGLE_REDIRECT_URI`: `https://leadmail-backend.onrender.com/api/auth/google/callback` (or `http://127.0.0.1:8000/api/auth/google/callback` locally).
+- `GOOGLE_REDIRECT_URI`: `https://leadmail-backend.onrender.com/api/auth/google/callback` (Connect Gmail OAuth callback; or `http://127.0.0.1:8000/api/auth/google/callback` locally).
+- `GOOGLE_LOGIN_REDIRECT_URI`: Optional; defaults to `<base>/api/auth/google/login/callback` (e.g. `https://leadmail-backend.onrender.com/api/auth/google/login/callback`) for Continue with Google Sign-In.
 - `FRONTEND_URL`: Deployed Vercel frontend URL (e.g. `https://your-app.vercel.app`) for OAuth redirects and CORS.
 
 ## Notes

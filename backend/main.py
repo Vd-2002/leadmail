@@ -30,6 +30,13 @@ from gmail_oauth import (  # noqa: E402
     send_gmail_message,
     test_gmail_connection,
 )
+from google_login import (  # noqa: E402
+    build_google_login_url,
+    complete_google_login,
+    consume_login_exchange_code,
+    consume_login_state,
+    create_login_exchange_code,
+)
 from security import (  # noqa: E402
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
@@ -227,12 +234,18 @@ def login(req: LoginReq, request: Request, response: Response):
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, email, name, password_hash FROM users WHERE email = %s",
+                "SELECT id, email, name, password_hash, auth_provider FROM users WHERE email = %s",
                 (email,),
             )
             user = cur.fetchone()
 
-    if not user or not verify_password(password, user["password_hash"]):
+    if user and not user.get("password_hash") and user.get("auth_provider") == "google":
+        raise HTTPException(
+            401,
+            "This account uses Google Sign-In. Click 'Continue with Google' to sign in.",
+        )
+
+    if not user or not verify_password(password, user["password_hash"] or ""):
         raise HTTPException(401, "Invalid email or password.")
 
     _set_session_cookie(response, request, user["id"], user["email"])
@@ -262,7 +275,70 @@ def auth_me(user: dict = Depends(get_current_user)):
     }
 
 
-# ---------- Google OAuth 2.0 endpoints ----------
+# ---------- Google Sign-In (OpenID Connect) endpoints ----------
+class ExchangeReq(BaseModel):
+    code: str
+
+
+@app.get("/api/auth/google/login")
+def google_login_start(mode: str = Query(default="redirect")):
+    auth_url = build_google_login_url()
+    if mode == "json":
+        return {"authorization_url": auth_url}
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@app.get("/api/auth/google/login/callback")
+def google_login_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    frontend = get_frontend_url()
+
+    def redirect_error(reason: str) -> RedirectResponse:
+        return RedirectResponse(
+            url=f"{frontend}/?auth_error={quote(reason)}",
+            status_code=302,
+        )
+
+    state_row = consume_login_state(state or "")
+
+    if error:
+        if error == "access_denied":
+            return redirect_error("cancelled")
+        return redirect_error("oauth_failed")
+
+    if not code or not state_row:
+        return redirect_error("invalid_state")
+
+    try:
+        user = complete_google_login(code=code, state_row=state_row)
+        exchange_code = create_login_exchange_code(user["id"])
+    except ValueError as exc:
+        return redirect_error(str(exc))
+    except HTTPException:
+        return redirect_error("server_error")
+    except Exception as exc:
+        logger.error("Unexpected Google login callback error: %s", type(exc).__name__)
+        return redirect_error("server_error")
+
+    resp = RedirectResponse(url=f"{frontend}/?login_code={quote(exchange_code)}", status_code=302)
+    _set_session_cookie(resp, request, user["id"], user["email"])
+    return resp
+
+
+@app.post("/api/auth/google/exchange")
+def google_login_exchange(req: ExchangeReq, request: Request, response: Response):
+    user = consume_login_exchange_code((req.code or "").strip())
+    if not user:
+        raise HTTPException(401, "Google sign-in session expired. Please try again.")
+    _set_session_cookie(response, request, user["id"], user["email"])
+    return {"user": user}
+
+
+# ---------- Google OAuth 2.0 endpoints (Connect Gmail) ----------
 @app.get("/api/auth/google")
 def google_auth_start(
     mode: str = Query(default="redirect"),

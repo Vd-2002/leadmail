@@ -1,14 +1,19 @@
 "use client";
-import { useState } from "react";
-import { SpinnerIcon } from "./Icons";
+import { useEffect, useState } from "react";
+import { GoogleIcon, SpinnerIcon } from "./Icons";
 
-export default function AuthGate({ onAuthenticated }) {
+export default function AuthGate({ onAuthenticated, initialError = "" }) {
   const [mode, setMode] = useState("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [err, setErr] = useState(initialError);
+
+  useEffect(() => {
+    if (initialError) setErr(initialError);
+  }, [initialError]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -44,6 +49,32 @@ export default function AuthGate({ onAuthenticated }) {
       setErr("Could not reach the backend server. Please try again.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleGoogleContinue() {
+    setGoogleBusy(true);
+    setErr("");
+    try {
+      const r = await fetch("/api/auth/google/login?mode=json", {
+        credentials: "include",
+      });
+      const raw = await r.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        data = { detail: raw || `Request failed (${r.status})` };
+      }
+      if (!r.ok || !data.authorization_url) {
+        setErr(data.detail || "Could not start Google Sign-In. Please try again.");
+        setGoogleBusy(false);
+        return;
+      }
+      window.location.assign(data.authorization_url);
+    } catch {
+      setErr("Could not reach the backend server. Please try again.");
+      setGoogleBusy(false);
     }
   }
 
@@ -115,7 +146,7 @@ export default function AuthGate({ onAuthenticated }) {
             type="submit"
             className="btn btn-primary"
             style={{ width: "100%", marginTop: 6 }}
-            disabled={busy}
+            disabled={busy || googleBusy}
           >
             {busy ? (
               <>
@@ -129,6 +160,29 @@ export default function AuthGate({ onAuthenticated }) {
             )}
           </button>
         </form>
+
+        <div className="auth-divider" aria-hidden="true">
+          <span>OR</span>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-google"
+          disabled={busy || googleBusy}
+          onClick={handleGoogleContinue}
+        >
+          {googleBusy ? (
+            <>
+              <SpinnerIcon size={15} />
+              Redirecting to Google…
+            </>
+          ) : (
+            <>
+              <GoogleIcon size={18} />
+              Continue with Google
+            </>
+          )}
+        </button>
 
         <div className="import-footer" style={{ marginTop: 20 }}>
           <span>

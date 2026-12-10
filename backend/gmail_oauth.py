@@ -93,8 +93,8 @@ def build_google_auth_url(user_id: str) -> str:
             cur.execute("DELETE FROM oauth_states WHERE expires_at < NOW()")
             cur.execute(
                 """
-                INSERT INTO oauth_states (state_hash, user_id, code_verifier, expires_at)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO oauth_states (state_hash, user_id, code_verifier, purpose, expires_at)
+                VALUES (%s, %s, %s, 'gmail_connect', %s)
                 """,
                 (hash_state(state), user_id, code_verifier, expires_at),
             )
@@ -109,7 +109,7 @@ def consume_oauth_state(state: str) -> dict | None:
             cur.execute(
                 """
                 DELETE FROM oauth_states
-                WHERE state_hash = %s
+                WHERE state_hash = %s AND purpose = 'gmail_connect'
                 RETURNING user_id, code_verifier, expires_at
                 """,
                 (hash_state(state),),

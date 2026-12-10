@@ -31,9 +31,24 @@ const OAUTH_ERROR_MESSAGES = {
   server_error: "An unexpected server error occurred while connecting Gmail. Please try again.",
 };
 
+const LOGIN_ERROR_MESSAGES = {
+  cancelled: "Google Sign-In was cancelled.",
+  invalid_state: "Your Google Sign-In session expired. Please try again.",
+  oauth_failed: "Google Sign-In failed. Please try again.",
+  token_exchange_failed: "Could not complete Google Sign-In. Please try again.",
+  missing_id_token: "Google did not return an identity token. Please try again.",
+  invalid_id_token: "Could not verify your Google identity token. Please try again.",
+  identity_unavailable: "Could not read your email from Google. Please try again.",
+  unverified_email: "Your Google account email must be verified to sign in.",
+  account_exists_password:
+    "An account with this email already exists using email and password. Please sign in with your password.",
+  server_error: "An unexpected server error occurred during Google Sign-In. Please try again.",
+};
+
 export default function Home() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
 
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState(null);
@@ -99,11 +114,14 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let loginCode = "";
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get("tab");
       const gmail = params.get("gmail");
       const gmailError = params.get("gmail_error");
+      const urlAuthError = params.get("auth_error");
+      loginCode = params.get("login_code") || "";
 
       if (tab === "settings" || gmail || gmailError) {
         setActiveTab("settings");
@@ -121,24 +139,60 @@ export default function Home() {
             "Could not connect your Gmail account. Please try again.",
         });
       }
-      if (tab || gmail || gmailError) {
+      if (urlAuthError) {
+        setAuthError(
+          LOGIN_ERROR_MESSAGES[urlAuthError] ||
+            "Google Sign-In could not be completed. Please try again."
+        );
+      }
+      if (tab || gmail || gmailError || urlAuthError || loginCode) {
         window.history.replaceState({}, "", "/");
       }
     }
 
-    fetch("/api/auth/me", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then(async (data) => {
-        if (data?.user) {
-          setUser(data.user);
-          await loadUserContext();
+    async function bootstrapAuth() {
+      try {
+        if (loginCode) {
+          const exRes = await fetch("/api/auth/google/exchange", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ code: loginCode }),
+          });
+          if (exRes.ok) {
+            const exData = await exRes.json();
+            if (exData?.user) {
+              setUser(exData.user);
+              await loadUserContext();
+              return;
+            }
+          } else {
+            const exErr = await parseResponse(exRes);
+            setAuthError(exErr.detail || "Google Sign-In session expired. Please try again.");
+            return;
+          }
         }
-      })
-      .catch(() => {})
-      .finally(() => setAuthLoading(false));
+
+        const meRes = await fetch("/api/auth/me", { credentials: "include" });
+        if (meRes.ok) {
+          const data = await meRes.json();
+          if (data?.user) {
+            setUser(data.user);
+            await loadUserContext();
+          }
+        }
+      } catch {
+        // Handled cleanly on UI
+      } finally {
+        setAuthLoading(false);
+      }
+    }
+
+    bootstrapAuth();
   }, [loadUserContext]);
 
   async function handleAuthenticated(nextUser) {
+    setAuthError("");
     setUser(nextUser);
     setErr("");
     await loadUserContext();
@@ -588,7 +642,7 @@ export default function Home() {
             </div>
           </div>
         ) : !user ? (
-          <AuthGate onAuthenticated={handleAuthenticated} />
+          <AuthGate onAuthenticated={handleAuthenticated} initialError={authError} />
         ) : activeTab === "settings" ? (
           <SettingsTab
             user={user}

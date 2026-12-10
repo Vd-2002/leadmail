@@ -19,3 +19,4 @@ npm run dev                                           # open http://localhost:30
 - Name/address columns are guessed from headers (company, business, name, address, city...).
 - Gmail sending needs 2-step verification + an App Password; ~500 emails/day limit.
 - Review every draft before sending. Respect anti-spam laws (include an opt-out line if emailing at scale).
+# leadmail

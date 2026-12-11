@@ -12,6 +12,7 @@ import LeadList from "./components/LeadList";
 import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
+import { computeProfileHash, normalizeProfile } from "../lib/profile";
 
 const PRESETS = [
   { label: "Concise", text: "Keep it concise, under 120 words" },
@@ -284,42 +285,101 @@ export default function Home() {
   async function saveSettings(next) {
     setErr("");
     try {
+      const normalized = normalizeProfile(next);
+      const nextHash = await computeProfileHash(normalized);
+      let persona = senderSettings?.persona || null;
+      let personaWarning = "";
+
+      if (nextHash !== senderSettings?.profile_hash || !persona) {
+        try {
+          const pr = await fetch("/api/persona", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sender_profile: normalized }),
+          });
+          const pj = await parseResponse(pr);
+          if (pr.ok && pj && typeof pj === "object" && !pj.detail) {
+            persona = pj;
+          } else {
+            persona = null;
+            personaWarning =
+              "Profile saved, but AI persona generation failed. Email generation will use your raw profile.";
+          }
+        } catch {
+          persona = null;
+          personaWarning =
+            "Profile saved, but AI persona service was unreachable. Email generation will use your raw profile.";
+        }
+      }
+
       const r = await fetch("/api/settings", {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         credentials: "include",
-        body: JSON.stringify(next),
+        body: JSON.stringify({
+          ...normalized,
+          persona,
+          profile_hash: nextHash,
+        }),
       });
       const j = await parseResponse(r);
       if (!r.ok) {
         const msg = j.detail || "Failed to save profile settings";
         setErr(msg);
         pushToast(msg, "error");
-        return;
+        return { ok: false, message: msg, errors: j.errors || {} };
       }
       setSenderSettings(j);
-      pushToast("Sender profile saved");
+      pushToast(
+        personaWarning ? "Profile saved (persona fallback active)" : "Sender profile saved",
+        personaWarning ? "info" : "success"
+      );
+      return { ok: true, personaWarning };
     } catch {
-      pushToast("Could not save settings", "error");
+      const msg = "Could not save settings";
+      pushToast(msg, "error");
+      return { ok: false, message: msg };
     }
   }
 
-  async function clearSettings() {
-    setErr("");
-    try {
-      const r = await fetch("/api/settings", {
-        method: "DELETE",
-        headers: authHeaders(),
-        credentials: "include",
-      });
-      const j = await parseResponse(r);
-      if (r.ok) {
-        setSenderSettings(j);
-        pushToast("Profile settings reset");
-        return j;
-      }
-    } catch {}
-    return {};
+  async function mergeSuppressions(emailsList) {
+    if (!Array.isArray(emailsList) || emailsList.length === 0) return 0;
+    const existing = new Set(
+      (suppressed || [])
+        .map((e) => String(typeof e === "string" ? e : e?.email || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const toAdd = Array.from(
+      new Set(
+        emailsList
+          .map((e) => String(e || "").trim().toLowerCase())
+          .filter((e) => e && !existing.has(e))
+      )
+    );
+    if (toAdd.length === 0) return 0;
+
+    let latestSuppressed = suppressed || [];
+    let addedCount = 0;
+    for (const email of toAdd) {
+      try {
+        const r = await fetch("/api/unsubscribe", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
+          body: JSON.stringify({ email, reason: "import" }),
+        });
+        const j = await parseResponse(r);
+        if (r.ok && Array.isArray(j.suppressed)) {
+          latestSuppressed = j.suppressed;
+          addedCount += 1;
+        }
+      } catch {}
+    }
+    setSuppressed(latestSuppressed);
+    if (addedCount > 0) {
+      pushToast(`Merged ${addedCount} email(s) into suppression list`);
+    }
+    return addedCount;
   }
 
   async function addSuppression(email) {
@@ -413,6 +473,8 @@ export default function Home() {
           lead,
           extra_instructions: extra,
           sender: senderSettings,
+          sender_profile: normalizeProfile(senderSettings),
+          persona: senderSettings?.persona || null,
         }),
       });
       const j = await parseResponse(r);
@@ -450,7 +512,10 @@ export default function Home() {
   );
 
   const sendableDrafts = useMemo(
-    () => leads.filter((l) => l.email && emails[l.id] && !sentIds[l.id]),
+    () =>
+      leads.filter(
+        (l) => l.email && emails[l.id] && !emails[l.id].no_fit && !sentIds[l.id]
+      ),
     [leads, emails, sentIds]
   );
 
@@ -859,7 +924,7 @@ export default function Home() {
             onVerifyGmail={verifyGmailConnection}
             onLogout={handleLogout}
             onSave={saveSettings}
-            onClear={clearSettings}
+            onMergeSuppressions={mergeSuppressions}
             onAddSuppression={addSuppression}
             onRemoveSuppression={removeSuppression}
             onBackToWorkspace={() => setActiveTab("workspace")}

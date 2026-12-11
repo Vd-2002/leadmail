@@ -1380,6 +1380,12 @@ a:hover {
   cursor: pointer;
 }
 
+.field-err {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--red);
+}
+
 /* Mobile Workspace Switcher & Responsive Breakpoints */
 .mobile-pane-bar {
   display: none;

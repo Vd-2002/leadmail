@@ -1,17 +1,31 @@
 import { NextResponse } from "next/server";
+import {
+  computeProfileHash,
+  normalizeProfile,
+  validateProfile,
+} from "../../../lib/profile";
 import { getRedis, keys } from "../../../lib/redis";
 import { getSession, requireAuth } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
 
-function sanitizeProfile(input = {}, fallbackName = "") {
+function sanitizePersona(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const listOfStrings = (val, max = 12) =>
+    Array.isArray(val)
+      ? val.map((x) => String(x || "").trim()).filter(Boolean).slice(0, max)
+      : [];
   return {
-    sender_name: String(input.sender_name || fallbackName || "").trim(),
-    sender_company: String(input.sender_company || "").trim(),
-    sender_tagline: String(input.sender_tagline || "").trim(),
-    sender_services: String(input.sender_services || "").trim(),
-    sender_website: String(input.sender_website || "").trim(),
-    sender_phone: String(input.sender_phone || "").trim(),
+    niche_category: String(raw.niche_category || "").trim(),
+    one_line_positioning: String(raw.one_line_positioning || "").trim(),
+    offer_summary: String(raw.offer_summary || "").trim(),
+    value_props: listOfStrings(raw.value_props, 8),
+    pain_points_solved: listOfStrings(raw.pain_points_solved, 10),
+    proof_points: listOfStrings(raw.proof_points, 10),
+    vocabulary: listOfStrings(raw.vocabulary, 15),
+    typical_cta: String(raw.typical_cta || "").trim(),
+    tone_rules: String(raw.tone_rules || "").trim(),
+    do_not_claim: listOfStrings(raw.do_not_claim, 12),
   };
 }
 
@@ -20,15 +34,23 @@ export async function GET(request) {
     const session = await getSession(request);
     if (!session) {
       return NextResponse.json({
-        ...sanitizeProfile(),
+        ...normalizeProfile(),
+        sender_name: "",
+        persona: null,
+        profile_hash: "",
         source: "none",
       });
     }
 
     const redis = getRedis();
     const saved = await redis.get(keys.settings(session.sub));
+    const profile = normalizeProfile(saved || {}, session.name);
+
     return NextResponse.json({
-      ...sanitizeProfile(saved || {}, session.name),
+      ...profile,
+      sender_name: profile.full_name,
+      persona: saved?.persona ? sanitizePersona(saved.persona) : null,
+      profile_hash: saved?.profile_hash || "",
       source: saved ? "saved" : "default",
     });
   } catch (err) {
@@ -49,15 +71,41 @@ export async function POST(request) {
       return NextResponse.json({ detail: "Invalid JSON body." }, { status: 400 });
     }
 
-    const profile = {
-      ...sanitizeProfile(body),
+    const { valid, errors, profile } = validateProfile(body, { requireCore: true });
+    if (!valid) {
+      const firstError = Object.values(errors)[0] || "Invalid profile data.";
+      return NextResponse.json(
+        { detail: firstError, errors },
+        { status: 400 }
+      );
+    }
+
+    const profileHash = await computeProfileHash(profile);
+    const redis = getRedis();
+    const existing = await redis.get(keys.settings(auth.session.sub));
+
+    let persona = null;
+    if (body.persona !== undefined) {
+      persona = sanitizePersona(body.persona);
+    } else if (existing?.profile_hash === profileHash && existing?.persona) {
+      persona = sanitizePersona(existing.persona);
+    }
+
+    const record = {
+      ...profile,
+      sender_name: profile.full_name,
+      persona,
+      profile_hash: profileHash,
       updatedAt: Date.now(),
     };
-    const redis = getRedis();
-    await redis.set(keys.settings(auth.session.sub), profile);
+
+    await redis.set(keys.settings(auth.session.sub), record);
 
     return NextResponse.json({
-      ...sanitizeProfile(profile),
+      ...profile,
+      sender_name: profile.full_name,
+      persona,
+      profile_hash: profileHash,
       source: "saved",
     });
   } catch (err) {
@@ -76,8 +124,12 @@ export async function DELETE(request) {
     const redis = getRedis();
     await redis.del(keys.settings(auth.session.sub));
 
+    const empty = normalizeProfile({}, auth.session.name);
     return NextResponse.json({
-      ...sanitizeProfile({}, auth.session.name),
+      ...empty,
+      sender_name: empty.full_name,
+      persona: null,
+      profile_hash: "",
       source: "default",
     });
   } catch (err) {

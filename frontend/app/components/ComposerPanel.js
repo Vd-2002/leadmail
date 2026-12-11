@@ -309,10 +309,63 @@ export default function ComposerPanel({
                     </div>
                   </>
                 )}
+
+                {mail.structured_research?.audience && (
+                  <>
+                    <div className="research-label">Audience</div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-body)", paddingTop: 2 }}>
+                      {mail.structured_research.audience}
+                    </div>
+                  </>
+                )}
+
+                {mail.selected_angle && !mail.no_fit && (
+                  <>
+                    <div className="research-label">Selected angle</div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-body)", paddingTop: 2 }}>
+                      {mail.selected_angle}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
-            <div className="composer-bar">
+            {mail.no_fit ? (
+              <div className="warn-bar" style={{ marginBottom: 0 }}>
+                <div>
+                  <strong>No strong fit detected for your profile</strong>
+                  <div style={{ fontSize: 13, marginTop: 4 }}>
+                    {mail.no_fit_reason ||
+                      "None of your stated value propositions clearly matched this lead's research."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isBusy}
+                  onClick={() => onGenerate(lead)}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <>
+                {mail.needs_review && (
+                  <div className="warn-bar" style={{ marginBottom: 16 }}>
+                    <div>
+                      <strong>Needs review before sending</strong>
+                      {Array.isArray(mail.validation_issues) && mail.validation_issues.length > 0 && (
+                        <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5 }}>
+                          {mail.validation_issues.map((iss, idx) => (
+                            <li key={idx}>{iss}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="composer-bar">
               <div className="underline-tabs" role="tablist">
                 <button
                   type="button"
@@ -342,7 +395,7 @@ export default function ComposerPanel({
                 >
                   {showExtras ? "Hide CC/BCC & files" : "CC / BCC / Attachments"}
                 </button>
-                <div className="word-count tabular">{wordCount} words</div>
+                <div className="word-count tabular">{wordCount} words (60–120w)</div>
               </div>
             </div>
 
@@ -584,6 +637,8 @@ export default function ComposerPanel({
                 </button>
               </div>
             </div>
+              </>
+            )}
           </>
         )}
       </div>

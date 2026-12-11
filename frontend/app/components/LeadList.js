@@ -70,7 +70,10 @@ export default function LeadList({
           leads.map((l) => {
             const isWorking = Boolean(busy[l.id]);
             const isSent = Boolean(sentIds[l.id]);
-            const isDrafted = Boolean(emails[l.id]);
+            const draft = emails[l.id];
+            const isNoFit = Boolean(draft?.no_fit);
+            const needsReview = Boolean(draft?.needs_review);
+            const isDrafted = Boolean(draft && !isNoFit);
 
             let statusClass = "status-pending";
             let statusLabel = "Pending";
@@ -83,6 +86,12 @@ export default function LeadList({
             } else if (isSent) {
               statusClass = "status-sent";
               statusLabel = "Sent";
+            } else if (isNoFit) {
+              statusClass = "status-none";
+              statusLabel = "No fit";
+            } else if (needsReview) {
+              statusClass = "status-working";
+              statusLabel = "Needs review";
             } else if (isDrafted) {
               statusClass = "status-drafted";
               statusLabel = "Drafted";

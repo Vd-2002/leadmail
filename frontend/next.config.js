@@ -15,6 +15,10 @@ const nextConfig = {
           source: "/api/generate",
           destination: `${backendUrl}/api/generate`,
         },
+        {
+          source: "/api/persona",
+          destination: `${backendUrl}/api/persona`,
+        },
       ],
     };
   },

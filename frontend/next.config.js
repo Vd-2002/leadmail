@@ -1,13 +1,22 @@
+const backendUrl = (
+  process.env.BACKEND_URL || "https://leadmail-backend.onrender.com"
+).replace(/\/$/, "");
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: "https://leadmail-backend.onrender.com/api/:path*",
-      },
-    ];
+    return {
+      afterFiles: [
+        {
+          source: "/api/upload",
+          destination: `${backendUrl}/api/upload`,
+        },
+        {
+          source: "/api/generate",
+          destination: `${backendUrl}/api/generate`,
+        },
+      ],
+    };
   },
 };
 

@@ -18,7 +18,7 @@ export default function ComposerPanel({
   isBusy,
   isSent,
   isSending,
-  senderEmail,
+  gmailStatus,
   onOpenSettings,
   onBackToList,
   onGenerate,
@@ -28,7 +28,15 @@ export default function ComposerPanel({
 }) {
   const [viewMode, setViewMode] = useState("edit");
   const [showRaw, setShowRaw] = useState(false);
+  const [showExtras, setShowExtras] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const [cc, setCc] = useState("");
+  const [bcc, setBcc] = useState("");
+  const [replyTo, setReplyTo] = useState("");
+  const [includeUnsubscribe, setIncludeUnsubscribe] = useState(true);
+  const [attachments, setAttachments] = useState([]);
+  const [attErr, setAttErr] = useState("");
 
   if (!lead) {
     return (
@@ -61,6 +69,50 @@ export default function ComposerPanel({
       // Clipboard blocked
     }
   }
+
+  async function handleAttachmentChange(e) {
+    setAttErr("");
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+    if (totalSize > 6 * 1024 * 1024) {
+      setAttErr("Attachments must be under 6 MB total.");
+      return;
+    }
+
+    const loaded = await Promise.all(
+      files.map(
+        (file) =>
+          new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result = String(reader.result || "");
+              const base64 = result.includes(",") ? result.split(",")[1] : result;
+              resolve({
+                filename: file.name,
+                contentType: file.type || "application/octet-stream",
+                size: file.size,
+                contentBase64: base64,
+              });
+            };
+            reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+            reader.readAsDataURL(file);
+          })
+      )
+    ).catch((err) => {
+      setAttErr(err.message);
+      return null;
+    });
+
+    if (loaded) {
+      setAttachments((prev) => [...prev, ...loaded]);
+    }
+  }
+
+  const gmailConnected = Boolean(gmailStatus?.connected);
+  const needsReconnect = Boolean(gmailStatus?.needsReconnect);
 
   return (
     <section className="detail-pane">
@@ -281,8 +333,99 @@ export default function ComposerPanel({
                   Preview
                 </button>
               </div>
-              <div className="word-count tabular">{wordCount} words</div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <button
+                  type="button"
+                  className="link-btn"
+                  style={{ fontSize: 12 }}
+                  onClick={() => setShowExtras((s) => !s)}
+                >
+                  {showExtras ? "Hide CC/BCC & files" : "CC / BCC / Attachments"}
+                </button>
+                <div className="word-count tabular">{wordCount} words</div>
+              </div>
             </div>
+
+            {showExtras && (
+              <div className="raw-box" style={{ marginBottom: 16 }}>
+                <div className="field-grid">
+                  <div className="field">
+                    <label htmlFor="cc-input">CC (comma-separated)</label>
+                    <input
+                      id="cc-input"
+                      type="text"
+                      className="input"
+                      placeholder="cc@example.com"
+                      value={cc}
+                      onChange={(e) => setCc(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="bcc-input">BCC (comma-separated)</label>
+                    <input
+                      id="bcc-input"
+                      type="text"
+                      className="input"
+                      placeholder="bcc@example.com"
+                      value={bcc}
+                      onChange={(e) => setBcc(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="field-grid">
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label htmlFor="replyto-input">Reply-To (optional)</label>
+                    <input
+                      id="replyto-input"
+                      type="email"
+                      className="input"
+                      placeholder={gmailStatus?.email || "reply@domain.com"}
+                      value={replyTo}
+                      onChange={(e) => setReplyTo(e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label htmlFor="att-input">Attachments (optional)</label>
+                    <input
+                      id="att-input"
+                      type="file"
+                      multiple
+                      className="input"
+                      style={{ padding: "5px 8px" }}
+                      onChange={handleAttachmentChange}
+                    />
+                  </div>
+                </div>
+                {attErr && <div className="alert-bar" style={{ marginTop: 10, marginBottom: 0 }}>{attErr}</div>}
+                {attachments.length > 0 && (
+                  <div className="tag-list" style={{ marginTop: 10 }}>
+                    {attachments.map((att, idx) => (
+                      <span key={`${att.filename}-${idx}`} className="tag-neutral">
+                        {att.filename}{" "}
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ marginLeft: 6, fontSize: 11 }}
+                          onClick={() =>
+                            setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <label className="check-line">
+                  <input
+                    type="checkbox"
+                    checked={includeUnsubscribe}
+                    onChange={(e) => setIncludeUnsubscribe(e.target.checked)}
+                  />
+                  Include one-click unsubscribe footer &amp; List-Unsubscribe header
+                </label>
+              </div>
+            )}
 
             {viewMode === "edit" ? (
               <div>
@@ -351,16 +494,36 @@ export default function ComposerPanel({
                   {mail.preview_text && (
                     <div className="preview-snippet">{mail.preview_text}</div>
                   )}
-                  {senderEmail && (
-                    <div className="preview-to">From: {senderEmail}</div>
+                  {gmailConnected && gmailStatus?.email && (
+                    <div className="preview-to">From: {gmailStatus.email}</div>
                   )}
                   <div className="preview-to">To: {lead.email}</div>
+                  {cc && <div className="preview-to">Cc: {cc}</div>}
                 </div>
                 <div className="preview-content">
                   <div>{mail.greeting}</div>
                   <div style={{ marginTop: 14 }}>{mail.body}</div>
                   {mail.signature && <div className="preview-sig">{mail.signature}</div>}
                 </div>
+              </div>
+            )}
+
+            {!gmailConnected && (
+              <div className="warn-bar" style={{ marginTop: 16 }}>
+                <span>
+                  {needsReconnect
+                    ? "Your Gmail authorization expired or was revoked. Reconnect Gmail in Settings."
+                    : "Connect your Gmail account before sending emails."}
+                </span>
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onOpenSettings}
+                  >
+                    {needsReconnect ? "Reconnect Gmail" : "Connect Gmail"}
+                  </button>
+                )}
               </div>
             )}
 
@@ -382,16 +545,10 @@ export default function ComposerPanel({
               </div>
 
               <div className="footer-group">
-                {senderEmail ? (
+                {gmailConnected && gmailStatus?.email && (
                   <span className="mono-email" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                    From: {senderEmail}
+                    From: {gmailStatus.email}
                   </span>
-                ) : (
-                  onOpenSettings && (
-                    <button type="button" className="link-btn" style={{ fontSize: 12.5 }} onClick={onOpenSettings}>
-                      Set sender email
-                    </button>
-                  )
                 )}
                 {isSent && (
                   <span className="status-indicator status-sent" style={{ marginRight: 6 }}>
@@ -403,7 +560,15 @@ export default function ComposerPanel({
                   type="button"
                   className="btn btn-primary"
                   disabled={isSending || !lead.email}
-                  onClick={() => onSend(lead, mail)}
+                  onClick={() =>
+                    onSend(lead, mail, {
+                      cc,
+                      bcc,
+                      replyTo,
+                      attachments,
+                      includeUnsubscribe,
+                    })
+                  }
                 >
                   {isSending ? (
                     <>
@@ -413,7 +578,7 @@ export default function ComposerPanel({
                   ) : (
                     <>
                       <SendIcon size={14} />
-                      {isSent ? "Send again via SMTP" : "Send via SMTP"}
+                      {isSent ? "Send again via Gmail" : "Send via Gmail"}
                     </>
                   )}
                 </button>

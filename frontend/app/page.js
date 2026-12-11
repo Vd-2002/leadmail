@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ComposerPanel from "./components/ComposerPanel";
 import {
   CheckIcon,
@@ -13,15 +13,41 @@ import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
 
-const SETTINGS_KEY = "leadmail_sender_settings_v1";
-
 const PRESETS = [
   { label: "Concise", text: "Keep it concise, under 120 words" },
   { label: "Conversational", text: "Write in a warm, conversational tone" },
   { label: "Free audit", text: "Mention a complimentary 15-minute audit" },
 ];
 
+const OAUTH_ERROR_MESSAGES = {
+  cancelled: "Google authorization was cancelled. Connect Gmail whenever you're ready.",
+  invalid_state: "Your OAuth session expired or failed CSRF validation. Please try connecting again.",
+  token_exchange_failed: "Google could not complete the authorization exchange. Please try again.",
+  insufficient_scope:
+    "Gmail send permission was not granted. Please check the gmail.send permission on Google's consent screen.",
+  invalid_id_token: "Could not verify your Google account identity token. Please try again.",
+  unverified_email: "Your Google account email must be verified to connect Gmail.",
+  no_refresh_token:
+    "Google did not return a refresh token. Please reconnect and approve offline access.",
+  server_error: "An unexpected server error occurred while connecting Gmail. Please try again.",
+};
+
 export default function Home() {
+  const [authenticated, setAuthenticated] = useState(false);
+  const [user, setUser] = useState(null);
+  const [csrfToken, setCsrfToken] = useState("");
+  const [gmailStatus, setGmailStatus] = useState({
+    connected: false,
+    status: "disconnected",
+    email: "",
+    needsReconnect: false,
+    lastError: "",
+  });
+  const [usage, setUsage] = useState(null);
+  const [suppressed, setSuppressed] = useState([]);
+  const [activeCampaign, setActiveCampaign] = useState(null);
+  const [campaignBusy, setCampaignBusy] = useState(false);
+
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState(null);
   const [fileName, setFileName] = useState("");
@@ -40,117 +66,10 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState("workspace");
   const [mobilePane, setMobilePane] = useState("list");
   const [senderSettings, setSenderSettings] = useState({});
+  const [oauthNotice, setOauthNotice] = useState(null);
 
   const stopBatchRef = useRef(false);
-
-  function handleSelectLead(id) {
-    setSel(id);
-    setMobilePane("composer");
-    if (typeof window !== "undefined" && window.innerWidth <= 900) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
-  }
-
-  useEffect(() => {
-    let local = {};
-    try {
-      const saved = localStorage.getItem(SETTINGS_KEY);
-      if (saved) {
-        local = JSON.parse(saved) || {};
-        setSenderSettings(local);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-
-    fetch("/api/settings")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((server) => {
-        if (!server) return;
-        const merged = {
-          ...server,
-          ...Object.fromEntries(
-            Object.entries(local).filter(([, v]) => v !== "" && v !== undefined && v !== null)
-          ),
-          has_password: Boolean(local.smtp_pass || server.has_password),
-        };
-        setSenderSettings(merged);
-      })
-      .catch(() => {});
-  }, []);
-
-  async function saveSettings(next) {
-    setErr("");
-    try {
-      const r = await fetch("/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(next),
-      });
-      const j = await parseResponse(r);
-      if (!r.ok) {
-        const msg = j.detail || "Failed to save settings";
-        setErr(msg);
-        pushToast(msg, "error");
-        return;
-      }
-      const combined = {
-        ...j,
-        smtp_pass: next.smtp_pass || senderSettings.smtp_pass || "",
-      };
-      setSenderSettings(combined);
-      try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(combined));
-      } catch {
-        // Ignore storage errors
-      }
-      pushToast("Sender settings saved");
-    } catch {
-      // Fallback to browser storage if backend unreachable
-      setSenderSettings(next);
-      try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-      } catch {}
-      pushToast("Saved in browser (backend unreachable)", "error");
-    }
-  }
-
-  async function clearSettings() {
-    setErr("");
-    try {
-      localStorage.removeItem(SETTINGS_KEY);
-    } catch {}
-    try {
-      const r = await fetch("/api/settings", { method: "DELETE" });
-      const j = await parseResponse(r);
-      if (r.ok) {
-        const clean = { ...j, smtp_pass: "" };
-        setSenderSettings(clean);
-        pushToast("Sender settings reset to defaults");
-        return clean;
-      }
-    } catch {}
-    setSenderSettings({});
-    pushToast("Sender settings reset");
-    return {};
-  }
-
-  async function testSmtpConnection(payload) {
-    try {
-      const r = await fetch("/api/test-smtp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const j = await parseResponse(r);
-      if (!r.ok) {
-        return { ok: false, message: j.detail || "SMTP test failed" };
-      }
-      return { ok: true, message: `Connected successfully as ${j.email}` };
-    } catch {
-      return { ok: false, message: "Could not reach backend API" };
-    }
-  }
+  const pauseCampaignRef = useRef(false);
 
   async function parseResponse(r) {
     const raw = await r.text();
@@ -161,14 +80,291 @@ export default function Home() {
     }
   }
 
-  function pushToast(message, type = "info") {
+  const pushToast = useCallback((message, type = "info") => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, message, type }]);
     setTimeout(() => {
       setToasts((t) => t.filter((x) => x.id !== id));
-    }, 3200);
+    }, 3400);
+  }, []);
+
+  const refreshAccountState = useCallback(async () => {
+    try {
+      const sesRes = await fetch("/api/auth/session", { credentials: "include" });
+      if (!sesRes.ok) return;
+      const ses = await sesRes.json();
+
+      setAuthenticated(Boolean(ses.authenticated));
+      setUser(ses.user || null);
+      setCsrfToken(ses.csrfToken || "");
+      if (ses.gmail) setGmailStatus(ses.gmail);
+
+      if (ses.authenticated) {
+        const [connRes, setRes, statusRes] = await Promise.all([
+          fetch("/api/email/connection", { credentials: "include" }),
+          fetch("/api/settings", { credentials: "include" }),
+          fetch("/api/email/status", { credentials: "include" }),
+        ]);
+
+        if (connRes.ok) {
+          const conn = await connRes.json();
+          setGmailStatus({
+            connected: Boolean(conn.connected),
+            status: conn.status || "disconnected",
+            email: conn.email || "",
+            needsReconnect: Boolean(conn.needsReconnect),
+            lastError: conn.lastError || "",
+          });
+          if (conn.usage) setUsage(conn.usage);
+        }
+        if (setRes.ok) {
+          setSenderSettings(await setRes.json());
+        }
+        if (statusRes.ok) {
+          const st = await statusRes.json();
+          if (st.usage) setUsage(st.usage);
+          if (Array.isArray(st.suppressed)) setSuppressed(st.suppressed);
+          if (Array.isArray(st.campaigns) && st.campaigns.length > 0) {
+            const latest = st.campaigns[0];
+            if (latest.status === "active" || latest.status === "paused") {
+              setActiveCampaign(latest);
+            }
+          }
+        }
+      } else {
+        setUsage(null);
+        setSuppressed([]);
+        setSenderSettings({});
+      }
+    } catch {
+      // Handled gracefully
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab");
+      const gmail = params.get("gmail");
+      const gmailError = params.get("gmail_error");
+
+      if (tab === "settings" || gmail || gmailError) {
+        setActiveTab("settings");
+      }
+      if (gmail === "connected") {
+        setOauthNotice({
+          type: "success",
+          message: "Gmail account connected successfully. You can now send emails directly.",
+        });
+      } else if (gmailError) {
+        setOauthNotice({
+          type: "error",
+          message:
+            OAUTH_ERROR_MESSAGES[gmailError] ||
+            "Could not connect your Gmail account. Please try again.",
+        });
+      }
+      if (tab || gmail || gmailError) {
+        window.history.replaceState({}, "", "/");
+      }
+    }
+
+    refreshAccountState();
+  }, [refreshAccountState]);
+
+  function handleSelectLead(id) {
+    setSel(id);
+    setMobilePane("composer");
+    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
+  function authHeaders(extraHeaders = {}) {
+    return {
+      ...extraHeaders,
+      ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+    };
+  }
+
+  async function connectGmail() {
+    setErr("");
+    try {
+      const r = await fetch(`/api/auth/google?mode=json&tab=${encodeURIComponent(activeTab)}`, {
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok || !j.authorizationUrl) {
+        const msg = j.detail || "Could not start Google OAuth authorization.";
+        setOauthNotice({ type: "error", message: msg });
+        pushToast(msg, "error");
+        return;
+      }
+      window.location.assign(j.authorizationUrl);
+    } catch {
+      const msg = "Could not start Google OAuth flow. Please try again.";
+      setOauthNotice({ type: "error", message: msg });
+      pushToast(msg, "error");
+    }
+  }
+
+  async function disconnectGmail() {
+    setErr("");
+    try {
+      const r = await fetch("/api/auth/disconnect", {
+        method: "POST",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        const msg = j.detail || "Failed to disconnect Gmail.";
+        setErr(msg);
+        pushToast(msg, "error");
+        return;
+      }
+      setGmailStatus({
+        connected: false,
+        status: "disconnected",
+        email: "",
+        needsReconnect: false,
+        lastError: "",
+      });
+      setOauthNotice({ type: "success", message: "Gmail account disconnected." });
+      pushToast("Gmail disconnected");
+    } catch {
+      pushToast("Could not disconnect Gmail", "error");
+    }
+  }
+
+  async function verifyGmailConnection() {
+    try {
+      const r = await fetch("/api/email/connection?verify=1", {
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        await refreshAccountState();
+        return { ok: false, message: j.detail || "Gmail token check failed." };
+      }
+      if (j.usage) setUsage(j.usage);
+      return { ok: true, message: `Gmail API verified for ${j.email}` };
+    } catch {
+      return { ok: false, message: "Could not verify Gmail connection." };
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+    } catch {
+      // Proceed locally
+    }
+    setAuthenticated(false);
+    setUser(null);
+    setCsrfToken("");
+    setGmailStatus({
+      connected: false,
+      status: "disconnected",
+      email: "",
+      needsReconnect: false,
+      lastError: "",
+    });
+    setUsage(null);
+    setSuppressed([]);
+    setSenderSettings({});
+    setActiveCampaign(null);
+    pushToast("Signed out");
+  }
+
+  async function saveSettings(next) {
+    setErr("");
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify(next),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        const msg = j.detail || "Failed to save profile settings";
+        setErr(msg);
+        pushToast(msg, "error");
+        return;
+      }
+      setSenderSettings(j);
+      pushToast("Sender profile saved");
+    } catch {
+      pushToast("Could not save settings", "error");
+    }
+  }
+
+  async function clearSettings() {
+    setErr("");
+    try {
+      const r = await fetch("/api/settings", {
+        method: "DELETE",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (r.ok) {
+        setSenderSettings(j);
+        pushToast("Profile settings reset");
+        return j;
+      }
+    } catch {}
+    return {};
+  }
+
+  async function addSuppression(email) {
+    try {
+      const r = await fetch("/api/unsubscribe", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ email, reason: "manual" }),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        pushToast(j.detail || "Could not suppress email", "error");
+        return false;
+      }
+      setSuppressed(j.suppressed || []);
+      pushToast(`${j.email} added to suppression list`);
+      return true;
+    } catch {
+      pushToast("Could not update suppression list", "error");
+      return false;
+    }
+  }
+
+  async function removeSuppression(email) {
+    try {
+      const r = await fetch("/api/unsubscribe", {
+        method: "DELETE",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ email }),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        pushToast(j.detail || "Could not remove suppressed email", "error");
+        return;
+      }
+      setSuppressed(j.suppressed || []);
+      pushToast(`${j.email} removed from suppression list`);
+    } catch {
+      pushToast("Could not update suppression list", "error");
+    }
+  }
+
+  // Existing Python FastAPI file upload (unchanged)
   async function handleFileUpload(file) {
     if (!file) return;
     setUploading(true);
@@ -205,6 +401,7 @@ export default function Home() {
     }
   }
 
+  // Existing Python FastAPI AI email generation (unchanged request/response contract)
   async function generateOne(lead) {
     setBusy((b) => ({ ...b, [lead.id]: true }));
     setErr("");
@@ -252,6 +449,11 @@ export default function Home() {
     [filteredLeads, emails]
   );
 
+  const sendableDrafts = useMemo(
+    () => leads.filter((l) => l.email && emails[l.id] && !sentIds[l.id]),
+    [leads, emails, sentIds]
+  );
+
   async function generateAllPending() {
     if (pendingTargets.length === 0) return;
     stopBatchRef.current = false;
@@ -283,33 +485,217 @@ export default function Home() {
     setEmails((m) => ({ ...m, [id]: { ...m[id], [key]: value } }));
   }
 
-  async function sendEmail(lead, mail) {
+  // Send single email via Next.js Gmail API route
+  async function sendEmail(lead, mail, options = {}) {
+    if (!authenticated || !gmailStatus?.connected) {
+      const msg = "Connect your Gmail account before sending emails.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+
     setSending((s) => ({ ...s, [lead.id]: true }));
     setErr("");
     try {
-      const r = await fetch("/api/send", {
+      const r = await fetch("/api/email/send", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
         body: JSON.stringify({
           to: lead.email,
+          cc: options.cc || "",
+          bcc: options.bcc || "",
+          replyTo: options.replyTo || "",
+          attachments: options.attachments || [],
+          includeUnsubscribe: options.includeUnsubscribe !== false,
           subject: mail.subject,
           body: formatFullEmail(mail),
-          sender_name: senderSettings.sender_name || undefined,
-          smtp_user: senderSettings.smtp_user || undefined,
-          smtp_pass: senderSettings.smtp_pass || undefined,
-          smtp_host: senderSettings.smtp_host || undefined,
-          smtp_port: senderSettings.smtp_port ? Number(senderSettings.smtp_port) : undefined,
+          variables: {
+            name: lead.name || "",
+            email: lead.email || "",
+            address: lead.address || "",
+          },
         }),
       });
       const j = await parseResponse(r);
-      if (!r.ok) throw new Error(j.detail || "Failed to send email");
+      if (!r.ok) {
+        if (r.status === 401 || r.status === 403) {
+          await refreshAccountState();
+        }
+        throw new Error(j.detail || "Failed to send email");
+      }
       setSentIds((s) => ({ ...s, [lead.id]: true }));
-      pushToast(`Sent to ${lead.email}`);
+      if (typeof j.sentToday === "number") {
+        setUsage((prev) => ({
+          ...(prev || {}),
+          sentToday: j.sentToday,
+          dailyLimit: j.dailyLimit,
+          remainingToday: j.remainingToday,
+        }));
+      }
+      pushToast(`Sent to ${lead.email} from ${j.from}`);
     } catch (x) {
       setErr(x.message);
       pushToast(x.message, "error");
     } finally {
       setSending((s) => ({ ...s, [lead.id]: false }));
+    }
+  }
+
+  async function runCampaignBatches(initialData) {
+    let current = initialData.campaign;
+    let items = initialData.items || [];
+    setActiveCampaign(current);
+    syncSentFromCampaignItems(items);
+
+    while (
+      current &&
+      current.status === "active" &&
+      current.pendingCount > 0 &&
+      !pauseCampaignRef.current
+    ) {
+      const r = await fetch("/api/email/bulk", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({
+          action: "process",
+          campaignId: current.id,
+          batchSize: 5,
+        }),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        setErr(j.detail || "Campaign batch paused due to an error.");
+        pushToast(j.detail || "Campaign paused", "error");
+        if (r.status === 401 || r.status === 403) await refreshAccountState();
+        break;
+      }
+      current = j.campaign;
+      items = j.items || [];
+      setActiveCampaign(current);
+      if (j.usage) setUsage(j.usage);
+      syncSentFromCampaignItems(items);
+    }
+
+    if (current?.status === "completed") {
+      pushToast(`Campaign finished: ${current.sentCount} sent, ${current.failedCount} failed.`);
+    }
+  }
+
+  function syncSentFromCampaignItems(items) {
+    const nextSent = {};
+    for (const it of items) {
+      if (it.status === "sent" && it.recipientId !== undefined) {
+        nextSent[Number(it.recipientId)] = true;
+      }
+    }
+    if (Object.keys(nextSent).length > 0) {
+      setSentIds((prev) => ({ ...prev, ...nextSent }));
+    }
+  }
+
+  async function startBulkCampaign() {
+    if (!authenticated || !gmailStatus?.connected) {
+      const msg = "Connect your Gmail account before sending emails.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+    if (sendableDrafts.length === 0) return;
+
+    setCampaignBusy(true);
+    pauseCampaignRef.current = false;
+    setErr("");
+    try {
+      const items = sendableDrafts.map((l) => {
+        const m = emails[l.id];
+        return {
+          recipientId: String(l.id),
+          name: l.name || "",
+          to: l.email,
+          subject: m.subject,
+          body: formatFullEmail(m),
+          variables: {
+            name: l.name || "",
+            email: l.email || "",
+            address: l.address || "",
+          },
+        };
+      });
+
+      const r = await fetch("/api/email/bulk", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({
+          action: "create",
+          name: fileName ? `Campaign: ${fileName}` : "LeadMail Campaign",
+          items,
+          batchSize: 5,
+          autoProcess: true,
+        }),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) throw new Error(j.detail || "Could not start campaign.");
+      if (j.usage) setUsage(j.usage);
+      await runCampaignBatches(j);
+    } catch (x) {
+      setErr(x.message);
+      pushToast(x.message, "error");
+    } finally {
+      setCampaignBusy(false);
+    }
+  }
+
+  async function pauseBulkCampaign() {
+    if (!activeCampaign) return;
+    pauseCampaignRef.current = true;
+    try {
+      const r = await fetch("/api/email/bulk", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ action: "pause", campaignId: activeCampaign.id }),
+      });
+      const j = await parseResponse(r);
+      if (r.ok && j.campaign) {
+        setActiveCampaign(j.campaign);
+        pushToast("Campaign paused");
+      }
+    } catch {}
+  }
+
+  async function resumeBulkCampaign() {
+    if (!activeCampaign) return;
+    if (!authenticated || !gmailStatus?.connected) {
+      const msg = "Connect your Gmail account before sending emails.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+    setCampaignBusy(true);
+    pauseCampaignRef.current = false;
+    try {
+      const r = await fetch("/api/email/bulk", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({
+          action: "resume",
+          campaignId: activeCampaign.id,
+          batchSize: 5,
+        }),
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) throw new Error(j.detail || "Could not resume campaign.");
+      if (j.usage) setUsage(j.usage);
+      await runCampaignBatches(j);
+    } catch (x) {
+      setErr(x.message);
+      pushToast(x.message, "error");
+    } finally {
+      setCampaignBusy(false);
     }
   }
 
@@ -381,7 +767,11 @@ export default function Home() {
                 <span
                   className="dot"
                   style={{
-                    background: senderSettings.smtp_user ? "var(--green)" : "#d1d5db",
+                    background: gmailStatus?.connected
+                      ? "var(--green)"
+                      : gmailStatus?.needsReconnect
+                      ? "var(--amber)"
+                      : "#d1d5db",
                   }}
                 />
                 Settings
@@ -437,12 +827,41 @@ export default function Home() {
           </div>
         )}
 
+        {activeTab === "workspace" && !gmailStatus?.connected && (
+          <div className="warn-bar">
+            <span>
+              {gmailStatus?.needsReconnect
+                ? `Gmail authorization expired for ${gmailStatus.email || "your account"}. Reconnect Gmail in Settings before sending emails.`
+                : "Connect your Gmail account before sending emails."}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setActiveTab("settings")}
+            >
+              {gmailStatus?.needsReconnect ? "Reconnect Gmail" : "Connect Gmail"}
+            </button>
+          </div>
+        )}
+
         {activeTab === "settings" ? (
           <SettingsTab
+            authenticated={authenticated}
+            user={user}
             settings={senderSettings}
+            gmailStatus={gmailStatus}
+            usage={usage}
+            suppressed={suppressed}
+            oauthNotice={oauthNotice}
+            onClearOauthNotice={() => setOauthNotice(null)}
+            onConnectGmail={connectGmail}
+            onDisconnectGmail={disconnectGmail}
+            onVerifyGmail={verifyGmailConnection}
+            onLogout={handleLogout}
             onSave={saveSettings}
             onClear={clearSettings}
-            onTestSmtp={testSmtpConnection}
+            onAddSuppression={addSuppression}
+            onRemoveSuppression={removeSuppression}
             onBackToWorkspace={() => setActiveTab("workspace")}
           />
         ) : leads.length === 0 ? (
@@ -473,24 +892,72 @@ export default function Home() {
                 </div>
               </div>
 
-              {batchProgress ? (
-                <button type="button" className="btn btn-danger" onClick={stopBatch}>
-                  <SpinnerIcon size={14} />
-                  Stop ({batchProgress.done}/{batchProgress.total})
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={pendingTargets.length === 0}
-                  onClick={generateAllPending}
-                >
-                  {pendingTargets.length > 0
-                    ? `Draft all pending (${pendingTargets.length})`
-                    : "All filtered drafted"}
-                </button>
-              )}
+              <div className="footer-group">
+                {batchProgress ? (
+                  <button type="button" className="btn btn-danger" onClick={stopBatch}>
+                    <SpinnerIcon size={14} />
+                    Stop ({batchProgress.done}/{batchProgress.total})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={pendingTargets.length === 0}
+                    onClick={generateAllPending}
+                  >
+                    {pendingTargets.length > 0
+                      ? `Draft all pending (${pendingTargets.length})`
+                      : "All filtered drafted"}
+                  </button>
+                )}
+
+                {sendableDrafts.length > 0 && !campaignBusy && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={startBulkCampaign}
+                  >
+                    Send drafted ({sendableDrafts.length})
+                  </button>
+                )}
+              </div>
             </div>
+
+            {activeCampaign && (
+              <div className="campaign-bar">
+                <div className="campaign-info tabular">
+                  <strong>{activeCampaign.name}</strong>
+                  <span>·</span>
+                  <span>Status: {activeCampaign.status}</span>
+                  <span>·</span>
+                  <span>
+                    {activeCampaign.sentCount}/{activeCampaign.totalCount} sent
+                    {activeCampaign.failedCount > 0 ? `, ${activeCampaign.failedCount} failed` : ""}
+                    {activeCampaign.skippedCount > 0 ? `, ${activeCampaign.skippedCount} skipped` : ""}
+                  </span>
+                </div>
+                <div className="footer-group">
+                  {campaignBusy ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={pauseBulkCampaign}
+                    >
+                      <SpinnerIcon size={13} />
+                      Pause campaign
+                    </button>
+                  ) : activeCampaign.status === "paused" && activeCampaign.pendingCount > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={resumeBulkCampaign}
+                    >
+                      Resume ({activeCampaign.pendingCount} remaining)
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )}
 
             <div className="mobile-pane-bar" role="tablist" aria-label="Workspace view">
               <button
@@ -533,7 +1000,7 @@ export default function Home() {
                 isBusy={activeLead ? Boolean(busy[activeLead.id]) : false}
                 isSent={activeLead ? Boolean(sentIds[activeLead.id]) : false}
                 isSending={activeLead ? Boolean(sending[activeLead.id]) : false}
-                senderEmail={senderSettings.smtp_user || ""}
+                gmailStatus={gmailStatus}
                 onOpenSettings={() => setActiveTab("settings")}
                 onBackToList={() => setMobilePane("list")}
                 onGenerate={generateOne}

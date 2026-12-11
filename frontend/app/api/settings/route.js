@@ -45,12 +45,15 @@ export async function GET(request) {
     const redis = getRedis();
     const saved = await redis.get(keys.settings(session.sub));
     const profile = normalizeProfile(saved || {}, session.name);
+    const computedHash = await computeProfileHash(profile);
+    const hasFreshPersona =
+      saved?.persona && saved?.profile_hash && saved.profile_hash === computedHash;
 
     return NextResponse.json({
       ...profile,
       sender_name: profile.full_name,
-      persona: saved?.persona ? sanitizePersona(saved.persona) : null,
-      profile_hash: saved?.profile_hash || "",
+      persona: hasFreshPersona ? sanitizePersona(saved.persona) : null,
+      profile_hash: hasFreshPersona ? computedHash : "",
       source: saved ? "saved" : "default",
     });
   } catch (err) {
@@ -86,7 +89,8 @@ export async function POST(request) {
 
     let persona = null;
     if (body.persona !== undefined) {
-      persona = sanitizePersona(body.persona);
+      const hashMatches = !body.profile_hash || body.profile_hash === profileHash;
+      persona = hashMatches ? sanitizePersona(body.persona) : null;
     } else if (existing?.profile_hash === profileHash && existing?.persona) {
       persona = sanitizePersona(existing.persona);
     }

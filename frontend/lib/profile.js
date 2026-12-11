@@ -120,37 +120,22 @@ export function normalizeProfile(raw = {}, fallbackName = "") {
   const src = raw && typeof raw === "object" ? raw : {};
 
   const fullName = stripControlChars(
-    src.full_name ?? src.sender_name ?? fallbackName ?? ""
+    src.full_name ?? fallbackName ?? ""
   ).slice(0, PROFILE_LIMITS.full_name);
 
   const roleTitle = stripControlChars(
-    src.role_title ?? src.sender_tagline ?? ""
+    src.role_title ?? ""
   ).slice(0, PROFILE_LIMITS.role_title);
 
   const offerDesc = stripControlChars(
-    src.offer_description ?? src.sender_services ?? "",
+    src.offer_description ?? "",
     { multiline: true }
   ).slice(0, PROFILE_LIMITS.offer_description);
 
-  let legacyLinks = src.portfolio_links;
-  if (!legacyLinks && src.sender_website && isValidHttpUrl(src.sender_website)) {
-    legacyLinks = [src.sender_website];
-  }
-
-  let signature = stripControlChars(src.signature ?? "", { multiline: true }).slice(
+  const signature = stripControlChars(src.signature ?? "", { multiline: true }).slice(
     0,
     PROFILE_LIMITS.signature
   );
-  if (
-    !signature &&
-    src.full_name === undefined &&
-    (src.sender_name || src.sender_company || src.sender_phone || src.sender_website)
-  ) {
-    const line1 = fullName;
-    const line2 = [src.sender_company, roleTitle].filter(Boolean).join(" | ");
-    const line3 = [src.sender_website, src.sender_phone].filter(Boolean).join(" | ");
-    signature = [line1, line2, line3].filter(Boolean).join("\n").slice(0, PROFILE_LIMITS.signature);
-  }
 
   const toneRaw = stripControlChars(src.tone ?? "friendly").toLowerCase();
   const tone = TONE_OPTIONS.includes(toneRaw) ? toneRaw : "friendly";
@@ -174,7 +159,7 @@ export function normalizeProfile(raw = {}, fallbackName = "") {
     proof_points: stripControlChars(src.proof_points ?? "", {
       multiline: true,
     }).slice(0, PROFILE_LIMITS.proof_points),
-    portfolio_links: normalizeLinkList(legacyLinks),
+    portfolio_links: normalizeLinkList(src.portfolio_links),
     tone,
     language,
     preferred_cta: stripControlChars(src.preferred_cta ?? "").slice(
@@ -186,6 +171,11 @@ export function normalizeProfile(raw = {}, fallbackName = "") {
       multiline: true,
     }).slice(0, PROFILE_LIMITS.claims_to_avoid),
   };
+}
+
+export function isProfileComplete(raw = {}) {
+  const p = normalizeProfile(raw);
+  return Boolean(p.full_name && p.role_title && p.offer_description);
 }
 
 /**

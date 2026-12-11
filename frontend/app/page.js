@@ -12,7 +12,7 @@ import LeadList from "./components/LeadList";
 import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
-import { computeProfileHash, normalizeProfile } from "../lib/profile";
+import { computeProfileHash, isProfileComplete, normalizeProfile } from "../lib/profile";
 
 const PRESETS = [
   { label: "Concise", text: "Keep it concise, under 120 words" },
@@ -461,20 +461,32 @@ export default function Home() {
     }
   }
 
-  // Existing Python FastAPI AI email generation (unchanged request/response contract)
+  // Python FastAPI AI email generation (requires complete Sender Profile)
   async function generateOne(lead) {
+    const profile = normalizeProfile(senderSettings);
+    if (!isProfileComplete(profile)) {
+      const msg = "Complete your Sender Profile in Settings first.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return false;
+    }
+
     setBusy((b) => ({ ...b, [lead.id]: true }));
     setErr("");
     try {
+      const profileHash = await computeProfileHash(profile);
+      const freshPersona =
+        senderSettings?.profile_hash === profileHash ? senderSettings?.persona || null : null;
+
       const r = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           lead,
           extra_instructions: extra,
-          sender: senderSettings,
-          sender_profile: normalizeProfile(senderSettings),
-          persona: senderSettings?.persona || null,
+          sender_profile: profile,
+          persona: freshPersona,
+          profile_hash: profileHash,
         }),
       });
       const j = await parseResponse(r);
@@ -888,6 +900,21 @@ export default function Home() {
               aria-label="Dismiss error"
             >
               <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
+
+        {activeTab === "workspace" && !isProfileComplete(senderSettings) && (
+          <div className="warn-bar">
+            <span>
+              Complete your Sender Profile in Settings first so AI drafts match your own offer and signature.
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setActiveTab("settings")}
+            >
+              Open Settings
             </button>
           </div>
         )}

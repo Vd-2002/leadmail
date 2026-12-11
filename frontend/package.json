@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "prebuild": "node scripts/check-no-brand-defaults.mjs",
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node scripts/check-no-brand-defaults.mjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.41.1",

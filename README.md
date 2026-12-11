@@ -6,7 +6,7 @@ Upload Excel/CSV -> auto-detect emails -> web research per lead -> AI detects ne
 cd backend
 python -m venv venv && source venv/bin/activate     # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env                                  # fill ANTHROPIC_API_KEY + sender details
+cp .env.example .env                                  # fill GEMINI_API_KEY or ANTHROPIC_API_KEY
 uvicorn main:app --reload --port 8000
 
 ## Run frontend (Node 18+)

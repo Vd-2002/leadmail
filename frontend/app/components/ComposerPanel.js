@@ -288,18 +288,25 @@ export default function ComposerPanel({
                   )}
                 </div>
 
-                <div className="research-label">Recommended</div>
+                <div className="research-label">Matched offer</div>
                 <div className="tag-list">
-                  {(mail.recommended_services || []).length > 0 ? (
-                    mail.recommended_services.map((s, i) => (
-                      <span key={i} className="tag-accent">
-                        {s}
-                      </span>
-                    ))
+                  {mail.matched_offer && mail.matched_offer !== "no_fit" ? (
+                    <span className="tag-accent">{mail.matched_offer}</span>
+                  ) : mail.matched_offer === "no_fit" || mail.no_fit ? (
+                    <span className="tag-neutral">No fit</span>
                   ) : (
                     <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>General intro</span>
                   )}
                 </div>
+
+                {mail.fit_reason && (
+                  <>
+                    <div className="research-label">Fit reason</div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-body)", paddingTop: 2 }}>
+                      {mail.fit_reason}
+                    </div>
+                  </>
+                )}
 
                 {mail.observation && mail.observation !== "none" && (
                   <>
@@ -318,25 +325,17 @@ export default function ComposerPanel({
                     </div>
                   </>
                 )}
-
-                {mail.selected_angle && !mail.no_fit && (
-                  <>
-                    <div className="research-label">Selected angle</div>
-                    <div style={{ fontSize: 12.5, color: "var(--ink-body)", paddingTop: 2 }}>
-                      {mail.selected_angle}
-                    </div>
-                  </>
-                )}
               </div>
             </div>
 
-            {mail.no_fit ? (
+            {mail.no_fit || mail.matched_offer === "no_fit" ? (
               <div className="warn-bar" style={{ marginBottom: 0 }}>
                 <div>
                   <strong>No strong fit detected for your profile</strong>
                   <div style={{ fontSize: 13, marginTop: 4 }}>
-                    {mail.no_fit_reason ||
-                      "None of your stated value propositions clearly matched this lead's research."}
+                    {mail.fit_reason ||
+                      mail.no_fit_reason ||
+                      "None of your stated offers clearly matched this lead's business."}
                   </div>
                 </div>
                 <button
@@ -350,7 +349,7 @@ export default function ComposerPanel({
               </div>
             ) : (
               <>
-                {mail.needs_review && (
+                {(mail.needs_review || mail.status === "needs_review") && (
                   <div className="warn-bar" style={{ marginBottom: 16 }}>
                     <div>
                       <strong>Needs review before sending</strong>

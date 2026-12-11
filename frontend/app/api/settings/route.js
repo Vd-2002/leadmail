@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import {
+  ALLOWED_SETTINGS_KEYS,
+  CACHE_VERSION,
+  PROFILE_FIELDS,
+  SETTINGS_SCHEMA_VERSION,
   computeProfileHash,
+  detectLegacySettings,
+  isProfileComplete,
   normalizeProfile,
   validateProfile,
 } from "../../../lib/profile";
@@ -17,7 +23,7 @@ function sanitizePersona(raw) {
       : [];
   return {
     niche_category: String(raw.niche_category || "").trim(),
-    one_line_positioning: String(raw.one_line_positioning || "").trim(),
+    positioning: String(raw.positioning || raw.one_line_positioning || "").trim(),
     offer_summary: String(raw.offer_summary || "").trim(),
     value_props: listOfStrings(raw.value_props, 8),
     pain_points_solved: listOfStrings(raw.pain_points_solved, 10),
@@ -29,32 +35,63 @@ function sanitizePersona(raw) {
   };
 }
 
+function buildAllowlistedRecord(profile, persona, personaProfileHash) {
+  const rec = {};
+  for (const field of PROFILE_FIELDS) {
+    rec[field] = profile[field];
+  }
+  rec.persona = persona ? sanitizePersona(persona) : null;
+  rec.persona_profile_hash = rec.persona ? String(personaProfileHash || "") : "";
+  rec.schema_version = SETTINGS_SCHEMA_VERSION;
+  return rec;
+}
+
+function formatReadResponse(stored, extra = {}) {
+  const profile = normalizeProfile(stored || {});
+  return {
+    ...profile,
+    persona: stored?.persona ? sanitizePersona(stored.persona) : null,
+    persona_profile_hash: String(stored?.persona_profile_hash || ""),
+    schema_version: SETTINGS_SCHEMA_VERSION,
+    cache_version: CACHE_VERSION,
+    legacy_detected: Boolean(extra.legacy_detected),
+    legacy_keys: extra.legacy_keys || [],
+    source: extra.source || "default",
+  };
+}
+
 export async function GET(request) {
   try {
     const session = await getSession(request);
     if (!session) {
-      return NextResponse.json({
-        ...normalizeProfile(),
-        sender_name: "",
-        persona: null,
-        profile_hash: "",
-        source: "none",
-      });
+      return NextResponse.json(formatReadResponse(null, { source: "none" }));
     }
 
     const redis = getRedis();
     const saved = await redis.get(keys.settings(session.sub));
-    const profile = normalizeProfile(saved || {}, session.name);
+    if (!saved) {
+      return NextResponse.json(formatReadResponse(null, { source: "default" }));
+    }
+
+    const { legacy_detected, legacy_keys } = detectLegacySettings(saved);
+    const profile = normalizeProfile(saved);
     const computedHash = await computeProfileHash(profile);
+    const storedHash = String(saved.persona_profile_hash || "");
     const hasFreshPersona =
-      saved?.persona && saved?.profile_hash && saved.profile_hash === computedHash;
+      !legacy_detected &&
+      Boolean(saved.persona) &&
+      Boolean(storedHash) &&
+      storedHash === computedHash;
 
     return NextResponse.json({
       ...profile,
-      sender_name: profile.full_name,
       persona: hasFreshPersona ? sanitizePersona(saved.persona) : null,
-      profile_hash: hasFreshPersona ? computedHash : "",
-      source: saved ? "saved" : "default",
+      persona_profile_hash: hasFreshPersona ? computedHash : "",
+      schema_version: SETTINGS_SCHEMA_VERSION,
+      cache_version: CACHE_VERSION,
+      legacy_detected,
+      legacy_keys,
+      source: legacy_detected ? "legacy" : "saved",
     });
   } catch (err) {
     return NextResponse.json(
@@ -84,34 +121,33 @@ export async function POST(request) {
     }
 
     const profileHash = await computeProfileHash(profile);
+    const submittedHash = String(body.persona_profile_hash || body.profile_hash || "");
     const redis = getRedis();
-    const existing = await redis.get(keys.settings(auth.session.sub));
+    const key = keys.settings(auth.session.sub);
 
     let persona = null;
-    if (body.persona !== undefined) {
-      const hashMatches = !body.profile_hash || body.profile_hash === profileHash;
+    if (body.persona !== undefined && body.persona !== null) {
+      const hashMatches = !submittedHash || submittedHash === profileHash;
       persona = hashMatches ? sanitizePersona(body.persona) : null;
-    } else if (existing?.profile_hash === profileHash && existing?.persona) {
-      persona = sanitizePersona(existing.persona);
     }
 
-    const record = {
-      ...profile,
-      sender_name: profile.full_name,
-      persona,
-      profile_hash: profileHash,
-      updatedAt: Date.now(),
-    };
+    // Full object replacement with strictly allowlisted keys (never merge/spread old record).
+    const record = buildAllowlistedRecord(profile, persona, profileHash);
+    const allowedSet = new Set(ALLOWED_SETTINGS_KEYS);
+    for (const k of Object.keys(record)) {
+      if (!allowedSet.has(k)) delete record[k];
+    }
 
-    await redis.set(keys.settings(auth.session.sub), record);
+    await redis.set(key, record);
+    const stored = await redis.get(key);
 
-    return NextResponse.json({
-      ...profile,
-      sender_name: profile.full_name,
-      persona,
-      profile_hash: profileHash,
-      source: "saved",
-    });
+    return NextResponse.json(
+      formatReadResponse(stored, {
+        legacy_detected: false,
+        legacy_keys: [],
+        source: "saved",
+      })
+    );
   } catch (err) {
     return NextResponse.json(
       { detail: err.message || "Failed to save settings." },
@@ -125,17 +161,43 @@ export async function DELETE(request) {
     const auth = await requireAuth(request, { checkCsrf: true });
     if (auth.error) return auth.error;
 
+    const mode = request.nextUrl?.searchParams?.get("mode") || "all";
     const redis = getRedis();
-    await redis.del(keys.settings(auth.session.sub));
+    const key = keys.settings(auth.session.sub);
 
-    const empty = normalizeProfile({}, auth.session.name);
-    return NextResponse.json({
-      ...empty,
-      sender_name: empty.full_name,
-      persona: null,
-      profile_hash: "",
-      source: "default",
-    });
+    if (mode === "legacy") {
+      const existing = await redis.get(key);
+      const cleaned = normalizeProfile(existing || {});
+      if (isProfileComplete(cleaned)) {
+        const cleanRecord = buildAllowlistedRecord(cleaned, null, "");
+        await redis.set(key, cleanRecord);
+        const stored = await redis.get(key);
+        return NextResponse.json(
+          formatReadResponse(stored, {
+            legacy_detected: false,
+            legacy_keys: [],
+            source: "saved",
+          })
+        );
+      }
+      await redis.del(key);
+      return NextResponse.json(
+        formatReadResponse(null, {
+          legacy_detected: false,
+          legacy_keys: [],
+          source: "cleaned",
+        })
+      );
+    }
+
+    await redis.del(key);
+    return NextResponse.json(
+      formatReadResponse(null, {
+        legacy_detected: false,
+        legacy_keys: [],
+        source: "reset",
+      })
+    );
   } catch (err) {
     return NextResponse.json(
       { detail: err.message || "Failed to reset settings." },

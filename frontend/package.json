@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node scripts/check-no-brand-defaults.mjs"
+    "test": "node scripts/check-no-brand-defaults.mjs && NODE_PATH=./node_modules node scripts/test-settings-storage.mjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.41.1",

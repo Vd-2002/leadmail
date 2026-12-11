@@ -71,8 +71,8 @@ export default function LeadList({
             const isWorking = Boolean(busy[l.id]);
             const isSent = Boolean(sentIds[l.id]);
             const draft = emails[l.id];
-            const isNoFit = Boolean(draft?.no_fit);
-            const needsReview = Boolean(draft?.needs_review);
+            const isNoFit = Boolean(draft?.no_fit || draft?.matched_offer === "no_fit");
+            const needsReview = Boolean(draft?.needs_review || draft?.status === "needs_review");
             const isDrafted = Boolean(draft && !isNoFit);
 
             let statusClass = "status-pending";

@@ -1,4 +1,6 @@
 export const PROFILE_SCHEMA_VERSION = 1;
+export const SETTINGS_SCHEMA_VERSION = 2;
+export const CACHE_VERSION = "2026-12-11-v2";
 export const MAX_IMPORT_FILE_BYTES = 200 * 1024; // 200 KB
 
 export const NICHE_OPTIONS = [
@@ -54,6 +56,36 @@ export const PROFILE_FIELDS = [
   "claims_to_avoid",
 ];
 
+export const ALLOWED_SETTINGS_KEYS = [
+  ...PROFILE_FIELDS,
+  "persona",
+  "persona_profile_hash",
+  "schema_version",
+];
+
+/**
+ * Detects legacy keys or older/missing schema_version in stored Redis settings.
+ */
+export function detectLegacySettings(saved) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+    return { legacy_detected: false, legacy_keys: [] };
+  }
+  const allowed = new Set(ALLOWED_SETTINGS_KEYS);
+  const extraKeys = Object.keys(saved).filter((k) => !allowed.has(k));
+  const missingOrOldVersion = Number(saved.schema_version) !== SETTINGS_SCHEMA_VERSION;
+  const legacyKeys = [...extraKeys];
+  if (missingOrOldVersion && !legacyKeys.includes("schema_version")) {
+    legacyKeys.push(
+      saved.schema_version === undefined
+        ? "missing_schema_version"
+        : `schema_version:${String(saved.schema_version)}`
+    );
+  }
+  return {
+    legacy_detected: extraKeys.length > 0 || missingOrOldVersion,
+    legacy_keys: legacyKeys,
+  };
+}
 /**
  * Strips ASCII control characters while optionally preserving newlines/tabs for multiline fields.
  */
@@ -114,14 +146,12 @@ function normalizeLinkList(input) {
 }
 
 /**
- * Normalizes new or legacy saved settings records into a complete Sender Profile object.
+ * Normalizes a Sender Profile object strictly from current schema fields (never from Google account identity or legacy defaults).
  */
-export function normalizeProfile(raw = {}, fallbackName = "") {
+export function normalizeProfile(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
 
-  const fullName = stripControlChars(
-    src.full_name ?? fallbackName ?? ""
-  ).slice(0, PROFILE_LIMITS.full_name);
+  const fullName = stripControlChars(src.full_name ?? "").slice(0, PROFILE_LIMITS.full_name);
 
   const roleTitle = stripControlChars(
     src.role_title ?? ""

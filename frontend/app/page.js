@@ -12,7 +12,12 @@ import LeadList from "./components/LeadList";
 import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
-import { computeProfileHash, isProfileComplete, normalizeProfile } from "../lib/profile";
+import {
+  CACHE_VERSION,
+  computeProfileHash,
+  isProfileComplete,
+  normalizeProfile,
+} from "../lib/profile";
 
 const PRESETS = [
   { label: "Concise", text: "Keep it concise, under 120 words" },
@@ -68,6 +73,11 @@ export default function Home() {
   const [mobilePane, setMobilePane] = useState("list");
   const [senderSettings, setSenderSettings] = useState({});
   const [oauthNotice, setOauthNotice] = useState(null);
+  const [versionInfo, setVersionInfo] = useState({
+    frontendSha: "…",
+    backendSha: "…",
+    cacheVersion: CACHE_VERSION,
+  });
 
   const stopBatchRef = useRef(false);
   const pauseCampaignRef = useRef(false);
@@ -171,6 +181,17 @@ export default function Home() {
     }
 
     refreshAccountState();
+
+    Promise.allSettled([
+      fetch("/api/version").then((r) => (r.ok ? r.json() : null)),
+      fetch("/api/backend-version").then((r) => (r.ok ? r.json() : null)),
+    ]).then(([fe, be]) => {
+      setVersionInfo({
+        frontendSha: fe.status === "fulfilled" && fe.value?.git_sha ? fe.value.git_sha : "unknown",
+        backendSha: be.status === "fulfilled" && be.value?.git_sha ? be.value.git_sha : "unreachable",
+        cacheVersion: CACHE_VERSION,
+      });
+    });
   }, [refreshAccountState]);
 
   function handleSelectLead(id) {
@@ -287,15 +308,22 @@ export default function Home() {
     try {
       const normalized = normalizeProfile(next);
       const nextHash = await computeProfileHash(normalized);
-      let persona = senderSettings?.persona || null;
+      const existingFreshPersona =
+        senderSettings?.persona &&
+        senderSettings?.persona_profile_hash === nextHash &&
+        senderSettings?.cache_version === CACHE_VERSION
+          ? senderSettings.persona
+          : null;
+
+      let persona = existingFreshPersona;
       let personaWarning = "";
 
-      if (nextHash !== senderSettings?.profile_hash || !persona) {
+      if (!persona) {
         try {
           const pr = await fetch("/api/persona", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sender_profile: normalized }),
+            body: JSON.stringify(normalized),
           });
           const pj = await parseResponse(pr);
           if (pr.ok && pj && typeof pj === "object" && !pj.detail) {
@@ -319,7 +347,7 @@ export default function Home() {
         body: JSON.stringify({
           ...normalized,
           persona,
-          profile_hash: nextHash,
+          persona_profile_hash: persona ? nextHash : "",
         }),
       });
       const j = await parseResponse(r);
@@ -329,16 +357,72 @@ export default function Home() {
         pushToast(msg, "error");
         return { ok: false, message: msg, errors: j.errors || {} };
       }
+
+      const storedHash = await computeProfileHash(normalizeProfile(j));
+      if (storedHash !== nextHash) {
+        const msg = "Stored profile did not match submitted values. Please try again.";
+        setErr(msg);
+        pushToast(msg, "error");
+        return { ok: false, message: msg };
+      }
+
       setSenderSettings(j);
+      setEmails({}); // Invalidate any drafts generated under an older profile/cache
       pushToast(
         personaWarning ? "Profile saved (persona fallback active)" : "Sender profile saved",
         personaWarning ? "info" : "success"
       );
-      return { ok: true, personaWarning };
+      return { ok: true, saved: j, personaWarning };
     } catch {
       const msg = "Could not save settings";
       pushToast(msg, "error");
       return { ok: false, message: msg };
+    }
+  }
+
+  async function cleanupLegacySettings() {
+    setErr("");
+    try {
+      const r = await fetch("/api/settings?mode=legacy", {
+        method: "DELETE",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        pushToast(j.detail || "Could not remove old settings", "error");
+        return false;
+      }
+      setSenderSettings(j);
+      setEmails({});
+      pushToast("Removed legacy settings keys");
+      return true;
+    } catch {
+      pushToast("Could not remove old settings", "error");
+      return false;
+    }
+  }
+
+  async function resetAllSettings() {
+    setErr("");
+    try {
+      const r = await fetch("/api/settings", {
+        method: "DELETE",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        pushToast(j.detail || "Could not reset settings", "error");
+        return false;
+      }
+      setSenderSettings(j);
+      setEmails({});
+      pushToast("All saved settings reset");
+      return true;
+    } catch {
+      pushToast("Could not reset settings", "error");
+      return false;
     }
   }
 
@@ -476,7 +560,10 @@ export default function Home() {
     try {
       const profileHash = await computeProfileHash(profile);
       const freshPersona =
-        senderSettings?.profile_hash === profileHash ? senderSettings?.persona || null : null;
+        senderSettings?.persona_profile_hash === profileHash &&
+        senderSettings?.cache_version === CACHE_VERSION
+          ? senderSettings?.persona || null
+          : null;
 
       const r = await fetch("/api/generate", {
         method: "POST",
@@ -487,6 +574,7 @@ export default function Home() {
           sender_profile: profile,
           persona: freshPersona,
           profile_hash: profileHash,
+          cache_version: CACHE_VERSION,
         }),
       });
       const j = await parseResponse(r);
@@ -526,7 +614,12 @@ export default function Home() {
   const sendableDrafts = useMemo(
     () =>
       leads.filter(
-        (l) => l.email && emails[l.id] && !emails[l.id].no_fit && !sentIds[l.id]
+        (l) =>
+          l.email &&
+          emails[l.id] &&
+          !emails[l.id].no_fit &&
+          emails[l.id].matched_offer !== "no_fit" &&
+          !sentIds[l.id]
       ),
     [leads, emails, sentIds]
   );
@@ -951,10 +1044,13 @@ export default function Home() {
             onVerifyGmail={verifyGmailConnection}
             onLogout={handleLogout}
             onSave={saveSettings}
+            onCleanupLegacy={cleanupLegacySettings}
+            onResetAll={resetAllSettings}
             onMergeSuppressions={mergeSuppressions}
             onAddSuppression={addSuppression}
             onRemoveSuppression={removeSuppression}
             onBackToWorkspace={() => setActiveTab("workspace")}
+            versionInfo={versionInfo}
           />
         ) : leads.length === 0 ? (
           <UploadHero onFileSelect={handleFileUpload} uploading={uploading} />

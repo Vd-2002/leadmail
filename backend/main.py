@@ -1,4 +1,4 @@
-import hashlib, io, json, logging, os, re
+import hashlib, io, json, logging, os, re, subprocess
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 load_dotenv()
 logger = logging.getLogger("leadmail")
+CACHE_VERSION = "2026-12-11-v2"
 app = FastAPI(title="LeadMail API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -103,6 +104,42 @@ def fetch_site_summary(url: str):
     return f"TITLE: {title}\nDESCRIPTION: {desc}\nTEXT: {body}", "ok"
 
 
+NAME_STOPWORDS = {
+    "the", "and", "for", "with", "inc", "llc", "ltd", "pty", "corp", "co", "company",
+    "group", "services", "service", "solutions", "technologies", "technology", "systems",
+    "global", "international", "private", "limited", "australia", "usa", "uk", "india",
+}
+
+
+def _distinctive_company_tokens(name: str) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]{3,}", (name or "").lower())
+    filtered = [t for t in tokens if t not in NAME_STOPWORDS]
+    return filtered or tokens
+
+
+def _filter_search_results(results: list[dict], company_name: str, site_host: str) -> tuple[list[dict], bool]:
+    if not results:
+        return [], False
+    tokens = _distinctive_company_tokens(company_name)
+    host_clean = (site_host or "").lower().removeprefix("www.")
+    kept = []
+    for r in results:
+        href = str(r.get("href") or "")
+        title = str(r.get("title") or "")
+        body = str(r.get("body") or "")
+        r_host = urlparse(href).netloc.lower().removeprefix("www.") if href else ""
+        if host_clean and r_host and (r_host == host_clean or r_host.endswith("." + host_clean)):
+            kept.append(r)
+            continue
+        if tokens:
+            haystack = f"{title} {body} {href}".lower()
+            matches = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}", haystack))
+            required = 1 if len(tokens) == 1 else 2
+            if matches >= required:
+                kept.append(r)
+    return kept, (len(kept) == 0)
+
+
 def research(lead: dict) -> dict:
     # The business's OWN website comes only from trusted sources, never from a random search hit.
     site_url, site_source = None, None
@@ -116,21 +153,43 @@ def research(lead: dict) -> dict:
     if site_url:
         site_info, site_status = fetch_site_summary(site_url)
 
-    # Web search is only supporting context and is clearly marked unverified.
+    # Web search uses company name + domain + address/city when available, and filters out unrelated orgs.
     name = (lead.get("name") or "").strip()
+    address = (lead.get("address") or "").strip()
     host = urlparse(site_url).netloc.replace("www.", "") if site_url else ""
-    query = f'"{name}" {host}'.strip() if host else " ".join(x for x in [name, lead.get("address")] if x).strip()
-    results = []
+    query_parts = []
+    if name:
+        query_parts.append(f'"{name}"')
+    if host:
+        query_parts.append(host)
+    if address:
+        query_parts.append(address)
+    query = " ".join(query_parts).strip()
+
+    raw_results = []
     try:
         with DDGS() as d:
             if query:
-                results = list(d.text(query, max_results=5))
+                raw_results = list(d.text(query, max_results=5))
     except Exception:
         pass
-    snippets = "\n".join(f"- {r.get('title','')}: {r.get('body','')} ({r.get('href','')})" for r in results)
 
-    return {"query": query, "site_url": site_url, "site_source": site_source, "site_status": site_status,
-            "has_website": site_status == "ok", "snippets": snippets, "site_info": site_info}
+    kept_results, snippets_filtered_out = _filter_search_results(raw_results, name, host)
+    snippets = "\n".join(
+        f"- {r.get('title','')}: {r.get('body','')} ({r.get('href','')})"
+        for r in kept_results
+    )
+
+    return {
+        "query": query,
+        "site_url": site_url,
+        "site_source": site_source,
+        "site_status": site_status,
+        "has_website": site_status == "ok",
+        "snippets": snippets,
+        "snippets_filtered_out": snippets_filtered_out,
+        "site_info": site_info,
+    }
 
 
 # ---------- 3. Sender Profile, Persona & Profile-Driven Generation ----------
@@ -378,7 +437,7 @@ class SenderProfile(BaseModel):
 
 class PersonaOutput(BaseModel):
     niche_category: str = ""
-    one_line_positioning: str = ""
+    positioning: str = ""
     offer_summary: str = ""
     value_props: list[str] = Field(default_factory=list)
     pain_points_solved: list[str] = Field(default_factory=list)
@@ -409,6 +468,7 @@ class GenerateReq(BaseModel):
     sender_profile: dict | None = None
     persona: dict | None = None
     profile_hash: str = ""
+    cache_version: str = ""
 
 
 def client():
@@ -479,7 +539,7 @@ STRICT FACTUALITY & CLEANUP RULES:
 - Include any claims_to_avoid in do_not_claim.
 Return ONLY valid JSON with exact keys:
 niche_category (string),
-one_line_positioning (string),
+positioning (string),
 offer_summary (string),
 value_props (array of strings),
 pain_points_solved (array of strings),
@@ -541,12 +601,16 @@ def _resolve_profile_and_persona(req: GenerateReq) -> tuple[SenderProfile, Perso
         raise HTTPException(400, "Complete your Sender Profile in Settings first.")
 
     computed_hash = _compute_profile_hash(profile)
-    persona_is_fresh = not req.profile_hash or req.profile_hash == computed_hash
+    cache_fresh = not req.cache_version or req.cache_version == CACHE_VERSION
+    persona_is_fresh = cache_fresh and (not req.profile_hash or req.profile_hash == computed_hash)
     if req.persona and isinstance(req.persona, dict) and persona_is_fresh:
-        persona_hash = str(req.persona.get("profile_hash") or "")
+        persona_hash = str(req.persona.get("persona_profile_hash") or req.persona.get("profile_hash") or "")
         if not persona_hash or persona_hash == computed_hash:
+            raw_p = dict(req.persona)
+            if not raw_p.get("positioning") and raw_p.get("one_line_positioning"):
+                raw_p["positioning"] = raw_p["one_line_positioning"]
             try:
-                persona = PersonaOutput.model_validate(req.persona)
+                persona = PersonaOutput.model_validate(raw_p)
                 return profile, persona, computed_hash
             except Exception:
                 pass
@@ -554,7 +618,7 @@ def _resolve_profile_and_persona(req: GenerateReq) -> tuple[SenderProfile, Perso
     # Fallback: derive structured persona directly from raw profile without inventing anything
     fallback_persona = PersonaOutput(
         niche_category=profile.niche or profile.role_title,
-        one_line_positioning=" · ".join(x for x in [profile.full_name, profile.role_title, profile.niche] if x),
+        positioning=" · ".join(x for x in [profile.full_name, profile.role_title, profile.niche] if x),
         offer_summary=profile.offer_description,
         value_props=[profile.offer_description] if profile.offer_description else [],
         pain_points_solved=[],
@@ -593,7 +657,12 @@ def _structure_lead_research(lead: dict, info: dict) -> StructuredResearch:
         _debug_log_prompt("research", RESEARCH_SYSTEM, user_prompt, str(lead.get("email") or ""))
         raw = call_llm(RESEARCH_SYSTEM, user_prompt, max_tokens=900)
         parsed = _parse_json_response(raw)
-        return StructuredResearch.model_validate(parsed)
+        sr = StructuredResearch.model_validate(parsed)
+        if info.get("site_status") != "ok" and not info.get("snippets"):
+            sr.confidence = "low"
+        elif info.get("snippets_filtered_out") and sr.confidence == "high":
+            sr.confidence = "medium"
+        return sr
     except Exception:
         return StructuredResearch(
             what_company_does=str(lead.get("name") or "Unknown business"),
@@ -604,11 +673,86 @@ def _structure_lead_research(lead: dict, info: dict) -> StructuredResearch:
         )
 
 
+LEGACY_BLOCKLIST = (
+    "web" + "rix",
+    "websites that " + "convert",
+    "vr" + "aj",
+    "dar" + "ji",
+)
+UNRELATED_OFFER_PHRASES = (
+    "web development",
+    "website development",
+    "digital marketing",
+    "crm/erp",
+    "crm / erp",
+    "e-commerce development",
+    "shopify store",
+    "seo agency",
+)
+
+
+def _brand_and_offer_firewall(
+    draft_text: str,
+    profile: SenderProfile,
+    persona: PersonaOutput,
+    lead: dict,
+    info: dict,
+) -> list[str]:
+    issues = []
+    lower_draft = (draft_text or "").lower()
+
+    profile_blob = " ".join([
+        profile.full_name,
+        profile.role_title,
+        profile.niche,
+        profile.offer_description,
+        profile.target_audience,
+        profile.proof_points,
+        profile.signature,
+        " ".join(profile.expertise_tags),
+    ]).lower()
+    lead_and_research_blob = " ".join([
+        str(lead.get("name") or ""),
+        str(lead.get("company") or ""),
+        str(lead.get("website") or ""),
+        json.dumps(lead.get("raw") or {}, ensure_ascii=False),
+        str(info.get("site_url") or ""),
+        str(info.get("site_info") or ""),
+        str(info.get("snippets") or ""),
+    ]).lower()
+    allowlist_blob = f"{profile_blob} {lead_and_research_blob}"
+
+    env_blocklist = [
+        t.strip().lower()
+        for t in (os.getenv("BLOCKLIST") or "").split(",")
+        if t.strip()
+    ]
+    for term in [*LEGACY_BLOCKLIST, *env_blocklist]:
+        if re.search(rf"\b{re.escape(term)}\b", lower_draft) and term not in allowlist_blob:
+            issues.append(f"Contains blocked/unauthorized term '{term}'.")
+
+    offer_blob = " ".join([
+        profile.offer_description,
+        profile.niche,
+        profile.proof_points,
+        " ".join(profile.expertise_tags),
+        persona.offer_summary,
+        " ".join(persona.value_props),
+    ]).lower()
+    for svc in UNRELATED_OFFER_PHRASES:
+        if svc in lower_draft and svc not in offer_blob:
+            issues.append(f"Mentions service '{svc}' not present in sender's offer_description.")
+
+    return issues
+
+
 def _deterministic_validate_draft(
     raw_draft: dict,
     cleaned_body: str,
     profile: SenderProfile,
     persona: PersonaOutput,
+    lead: dict,
+    info: dict,
 ) -> list[str]:
     issues = []
 
@@ -618,6 +762,10 @@ def _deterministic_validate_draft(
     md_hits = _detect_markdown(f"{raw_subject}\n{raw_body}\n{raw_cta}")
     if md_hits:
         issues.append(f"Contains markdown formatting ({', '.join(md_hits)}); plain text only.")
+
+    issues.extend(
+        _brand_and_offer_firewall(f"{raw_subject}\n{cleaned_body}\n{raw_cta}", profile, persona, lead, info)
+    )
 
     words = [w for w in cleaned_body.split() if w]
     if len(words) < 60:
@@ -701,7 +849,7 @@ def _build_writer_system(profile: SenderProfile, persona: PersonaOutput) -> str:
         f"- Role / Title: {profile.role_title}\n"
         f"- Experience: {exp_line}\n"
         f"- Niche: {profile.niche or persona.niche_category}\n"
-        f"- Positioning: {persona.one_line_positioning}\n"
+        f"- Positioning: {persona.positioning}\n"
         f"- Actual offer ONLY (do NOT pitch anything outside this): {profile.offer_description}\n"
         f"- Offer summary: {persona.offer_summary}\n"
         f"- Target audience: {profile.target_audience or 'unspecified'}\n"
@@ -716,8 +864,8 @@ def _build_writer_system(profile: SenderProfile, persona: PersonaOutput) -> str:
         f"- Preferred CTA: {cta_pref}\n"
         f"- Do NOT claim: {json.dumps(persona.do_not_claim, ensure_ascii=False)}\n\n"
         "PIPELINE & WRITING RULES:\n"
-        "1. Pick EXACTLY ONE value proposition from the sender's actual offer that fits a real need of this lead.\n"
-        "2. FIT CHECK: If the sender's offer does NOT plausibly fit this lead's business, set \"no_fit\": true and \"no_fit_reason\": \"<clear reason>\" instead of forcing a pitch.\n"
+        "1. Pick EXACTLY ONE item from the sender's actual offer_description or persona value_props as \"matched_offer\" if it fits this lead.\n"
+        "2. FIT CHECK: If the sender's offer does NOT plausibly fit this lead's business (for example a B2B SaaS/IT sales consultant emailing a general hospital website), set \"matched_offer\": \"no_fit\" and \"fit_reason\": \"<clear reason>\" with empty subject/body.\n"
         "3. Write ONLY about what is stated in the sender's Actual offer above. Never mention or pitch unrelated services.\n"
         "4. Refer to the sender ONLY by their name and role title. NEVER invent or name a sender company or agency unless the sender explicitly wrote one in their profile.\n"
         "5. Connect the sender's offer to the lead's actual business using ONE concrete observation from LEAD_RESEARCH.\n"
@@ -727,17 +875,42 @@ def _build_writer_system(profile: SenderProfile, persona: PersonaOutput) -> str:
         "9. LENGTH & CTA: body MUST be 60-120 words (paragraphs separated by \\n\\n). Include ONE soft CTA based on Preferred CTA.\n"
         "10. NO SIGNATURE: Do NOT write any signature, sign-off phrase (like 'Best regards' or 'Sincerely'), or sender contact block in body or cta; the application appends the sender's signature in code.\n"
         "Return ONLY valid JSON with keys:\n"
-        "no_fit (boolean), no_fit_reason (string), selected_angle (string),\n"
-        "detected_business_type (string), detected_needs (array of strings), recommended_services (array of strings),\n"
+        "matched_offer (string: ONE item from offer_description/value_props, or \"no_fit\"), fit_reason (string),\n"
+        "detected_business_type (string), detected_needs (array of strings),\n"
         "confidence (\"low\"|\"medium\"|\"high\"), subject (string), preview_text (string),\n"
         "greeting (string), body (string), cta (string),\n"
         "observation (string), evidence (string)."
     )
 
 
+def _get_git_sha() -> str:
+    for env_key in ("RENDER_GIT_COMMIT", "GIT_COMMIT_SHA", "VERCEL_GIT_COMMIT_SHA"):
+        val = (os.getenv(env_key) or "").strip()
+        if val:
+            return val[:7]
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=os.path.dirname(__file__),
+            stderr=subprocess.DEVNULL,
+        )
+        return out.decode("utf-8").strip()
+    except Exception:
+        return "unknown"
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/version")
+def version():
+    return {
+        "service": "backend",
+        "git_sha": _get_git_sha(),
+        "cache_version": CACHE_VERSION,
+    }
 
 
 @app.post("/api/generate")
@@ -765,6 +938,9 @@ def generate(req: GenerateReq):
         except Exception:
             raise HTTPException(502, "Model returned invalid JSON, try again")
 
+    def _is_no_fit(d: dict) -> bool:
+        return bool(d.get("no_fit")) or str(d.get("matched_offer") or "").strip().lower() == "no_fit"
+
     def _prepare_cleaned(raw_data: dict) -> dict:
         d = dict(raw_data)
         d["subject"] = _strip_markdown(d.get("subject", ""))
@@ -780,8 +956,8 @@ def generate(req: GenerateReq):
     validation_issues: list[str] = []
     needs_review = False
 
-    if not data.get("no_fit"):
-        issues = _deterministic_validate_draft(raw_data, data["body"], profile, persona)
+    if not _is_no_fit(data):
+        issues = _deterministic_validate_draft(raw_data, data["body"], profile, persona, lead, info)
         if not issues:
             issues = _llm_validate_draft(data, profile, persona, structured, lead)
 
@@ -794,36 +970,53 @@ def generate(req: GenerateReq):
             )
             raw_retry = _run_writer("writer_retry", retry_msg)
             data = _prepare_cleaned(raw_retry)
-            if not data.get("no_fit"):
-                remaining = _deterministic_validate_draft(raw_retry, data["body"], profile, persona)
+            if not _is_no_fit(data):
+                remaining = _deterministic_validate_draft(raw_retry, data["body"], profile, persona, lead, info)
                 if not remaining:
                     remaining = _llm_validate_draft(data, profile, persona, structured, lead)
                 if remaining:
                     needs_review = True
                     validation_issues = remaining
 
+    no_fit = _is_no_fit(data)
+    matched_offer = "no_fit" if no_fit else str(
+        data.get("matched_offer") or data.get("selected_angle") or persona.offer_summary or ""
+    ).strip()
+    fit_reason = str(data.get("fit_reason") or data.get("no_fit_reason") or "").strip()
+
     verbatim_sig = profile.signature.strip() or "\n".join(
         x for x in [profile.full_name, profile.role_title] if x
     )
 
-    data.setdefault("no_fit", False)
-    data.setdefault("no_fit_reason", "")
-    data.setdefault("selected_angle", "")
+    data["no_fit"] = no_fit
+    data["matched_offer"] = matched_offer
+    data["fit_reason"] = fit_reason
+    data["status"] = "no_fit" if no_fit else ("needs_review" if needs_review else "ok")
+    data.pop("recommended_services", None)
     data.setdefault("detected_business_type", structured.what_company_does or "Unknown")
     data.setdefault("detected_needs", structured.likely_pain_points)
-    data.setdefault("recommended_services", [data["selected_angle"]] if data.get("selected_angle") else [])
     data.setdefault("confidence", structured.confidence or "low")
-    data.setdefault("subject", "")
-    data.setdefault("preview_text", "")
-    data.setdefault("greeting", f"Hi {lead.get('name') or 'there'},")
-    data.setdefault("body", "")
-    data.setdefault("cta", "")
     data.setdefault("observation", (structured.personalization_hooks[0] if structured.personalization_hooks else "none"))
     data.setdefault("evidence", "none")
 
-    # Signature is always appended verbatim in code from the saved Sender Profile (never model-authored).
-    data["signature"] = verbatim_sig if not data.get("no_fit") else ""
+    if no_fit:
+        data["subject"] = ""
+        data["preview_text"] = ""
+        data["greeting"] = ""
+        data["body"] = ""
+        data["cta"] = ""
+        data["signature"] = ""
+    else:
+        data.setdefault("subject", "")
+        data.setdefault("preview_text", "")
+        data.setdefault("greeting", f"Hi {lead.get('name') or 'there'},")
+        data.setdefault("body", "")
+        data.setdefault("cta", "")
+        # Signature is always appended verbatim in code from the saved Sender Profile (never model-authored).
+        data["signature"] = verbatim_sig
+
     data["profile_hash"] = computed_hash
+    data["cache_version"] = CACHE_VERSION
     data["needs_review"] = needs_review
     data["validation_issues"] = validation_issues
     data["structured_research"] = structured.model_dump()
@@ -834,6 +1027,7 @@ def generate(req: GenerateReq):
         "has_website": info["has_website"],
         "search_query": info["query"],
         "snippets": info["snippets"],
+        "snippets_filtered_out": bool(info.get("snippets_filtered_out")),
         "site_excerpt": info["site_info"][:800],
     }
     return data

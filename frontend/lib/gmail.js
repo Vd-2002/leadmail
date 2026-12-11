@@ -266,7 +266,7 @@ export async function sendSingleEmail({
   }
 
   const settings = (await redis.get(keys.settings(sub))) || {};
-  const fromName = settings.sender_name || "";
+  const fromName = settings.full_name || "";
 
   let { accessToken, email: connectedEmail } = await getValidAccessToken(sub);
 

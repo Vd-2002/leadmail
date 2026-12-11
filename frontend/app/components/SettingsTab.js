@@ -38,10 +38,13 @@ export default function SettingsTab({
   onVerifyGmail,
   onLogout,
   onSave,
+  onCleanupLegacy,
+  onResetAll,
   onMergeSuppressions,
   onAddSuppression,
   onRemoveSuppression,
   onBackToWorkspace,
+  versionInfo,
 }) {
   const initial = initUiFromSettings(settings);
   const [form, setForm] = useState(initial.form);
@@ -64,6 +67,10 @@ export default function SettingsTab({
 
   const [suppressInput, setSuppressInput] = useState("");
   const [suppressBusy, setSuppressBusy] = useState(false);
+
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [cleaningLegacy, setCleaningLegacy] = useState(false);
 
   const importInputRef = useRef(null);
 
@@ -202,12 +209,16 @@ export default function SettingsTab({
     setSaving(true);
     const res = await onSave(profile);
     setSaving(false);
-    if (res?.ok) {
+    if (res?.ok && res?.saved) {
+      const synced = initUiFromSettings(res.saved);
+      setForm(synced.form);
+      setNicheSelect(synced.nicheSelect);
+      setNicheOther(synced.nicheOther);
       setSaveFeedback({
         ok: true,
         message: res.personaWarning
-          ? `Profile saved (${res.personaWarning})`
-          : "Sender profile & persona saved.",
+          ? `Saved (${res.personaWarning})`
+          : "Saved & verified in Redis.",
       });
     } else {
       if (res?.errors) setFieldErrors(res.errors);
@@ -285,25 +296,24 @@ export default function SettingsTab({
     setImportError("");
 
     const importedProfile = pendingImport.profile;
-    const isPreset = !importedProfile.niche || PRESET_NICHES.includes(importedProfile.niche);
-    setForm(importedProfile);
-    setNicheSelect(isPreset ? importedProfile.niche : "Other");
-    setNicheOther(isPreset ? "" : importedProfile.niche);
-    setFieldErrors({});
-
     const res = await onSave(importedProfile);
     if (res?.ok && pendingImport.suppressionList.length > 0 && onMergeSuppressions) {
       await onMergeSuppressions(pendingImport.suppressionList);
     }
 
     setImporting(false);
-    if (res?.ok) {
+    if (res?.ok && res?.saved) {
+      const synced = initUiFromSettings(res.saved);
+      setForm(synced.form);
+      setNicheSelect(synced.nicheSelect);
+      setNicheOther(synced.nicheOther);
+      setFieldErrors({});
       setSaveFeedback({
         ok: true,
         message:
           pendingImport.suppressionList.length > 0
-            ? `Imported profile and merged ${pendingImport.suppressionList.length} suppression entry(ies).`
-            : "Imported and saved sender profile.",
+            ? `Saved imported profile & merged ${pendingImport.suppressionList.length} suppression entry(ies).`
+            : "Saved imported sender profile.",
       });
       setPendingImport(null);
     } else {
@@ -539,6 +549,31 @@ export default function SettingsTab({
                 {authenticated ? "Saved per user in Redis" : "Connect Gmail first to save"}
               </span>
             </div>
+
+            {settings?.legacy_detected && (
+              <div className="warn-bar" style={{ marginBottom: 16 }}>
+                <div>
+                  <strong>Old settings found. Remove them</strong>
+                  {Array.isArray(settings.legacy_keys) && settings.legacy_keys.length > 0 && (
+                    <div style={{ fontSize: 12, marginTop: 3 }}>
+                      Legacy keys ignored: {settings.legacy_keys.join(", ")}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={cleaningLegacy || !authenticated}
+                  onClick={async () => {
+                    setCleaningLegacy(true);
+                    await onCleanupLegacy?.();
+                    setCleaningLegacy(false);
+                  }}
+                >
+                  {cleaningLegacy ? "Removing…" : "Remove old settings"}
+                </button>
+              </div>
+            )}
 
             <div className="field-grid">
               <div className="field">
@@ -868,9 +903,9 @@ export default function SettingsTab({
                   <strong>Derived AI Persona</strong>
                   <span className="field-note">{persona.niche_category}</span>
                 </div>
-                {persona.one_line_positioning && (
+                {(persona.positioning || persona.one_line_positioning) && (
                   <p style={{ margin: "0 0 8px", fontSize: 13, color: "var(--ink-body)" }}>
-                    {persona.one_line_positioning}
+                    {persona.positioning || persona.one_line_positioning}
                   </p>
                 )}
                 {Array.isArray(persona.value_props) && persona.value_props.length > 0 && (
@@ -958,7 +993,7 @@ export default function SettingsTab({
                   className="sr-only-input"
                   onChange={handleImportSelect}
                 />
-                <button
+                  <button
                   type="button"
                   className="btn btn-secondary"
                   disabled={!authenticated}
@@ -966,6 +1001,43 @@ export default function SettingsTab({
                 >
                   Import file
                 </button>
+
+                {authenticated && (
+                  confirmReset ? (
+                    <span className="footer-group">
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={resetting}
+                        onClick={async () => {
+                          setResetting(true);
+                          await onResetAll?.();
+                          setResetting(false);
+                          setConfirmReset(false);
+                          setSaveFeedback({ ok: true, message: "All saved settings deleted from Redis." });
+                        }}
+                      >
+                        {resetting ? "Resetting…" : "Confirm reset"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={resetting}
+                        onClick={() => setConfirmReset(false)}
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setConfirmReset(true)}
+                    >
+                      Reset all settings
+                    </button>
+                  )
+                )}
               </div>
 
               <button
@@ -988,6 +1060,32 @@ export default function SettingsTab({
             </div>
           </div>
         </form>
+
+        <div
+          style={{
+            marginTop: 22,
+            paddingTop: 14,
+            borderTop: "1px solid var(--border)",
+            display: "flex",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            fontSize: 12,
+            color: "var(--ink-muted)",
+          }}
+        >
+          <span>
+            Frontend SHA: <code className="mono-email">{versionInfo?.frontendSha || "…"}</code>
+          </span>
+          <span>
+            Backend SHA: <code className="mono-email">{versionInfo?.backendSha || "…"}</code>
+          </span>
+          {versionInfo?.cacheVersion && (
+            <span>
+              Cache: <code className="mono-email">{versionInfo.cacheVersion}</code>
+            </span>
+          )}
+        </div>
 
         {authenticated && (
           <div className="settings-section">

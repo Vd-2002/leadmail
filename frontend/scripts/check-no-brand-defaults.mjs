@@ -10,6 +10,8 @@ const repoRoot = path.resolve(frontendDir, "..");
 const FORBIDDEN_PATTERNS = [
   new RegExp("web" + "rix", "i"),
   new RegExp("websites\\s+that\\s+convert", "i"),
+  new RegExp("\\b" + "vr" + "aj", "i"),
+  new RegExp("dar" + "ji", "i"),
 ];
 
 const IGNORE_DIRS = new Set([

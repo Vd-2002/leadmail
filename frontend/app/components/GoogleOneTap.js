@@ -20,7 +20,7 @@ export default function GoogleOneTap({ onSuccess }) {
           if (onSuccess) {
             onSuccess(data);
           } else {
-            window.location.assign(data.redirectTo || "/dashboard");
+            window.location.assign(data.redirectTo || "/?tab=workspace");
           }
         }
       } catch {

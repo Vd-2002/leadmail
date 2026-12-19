@@ -39,7 +39,7 @@ export async function POST(request) {
         name: user.name,
         onboardingCompleted: Boolean(user.onboardingCompleted),
       },
-      redirectTo: "/dashboard",
+      redirectTo: "/?tab=workspace",
     });
 
     res.cookies.set(

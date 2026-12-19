@@ -59,7 +59,7 @@ export async function POST(request) {
     const res = NextResponse.json({
       ok: true,
       isNewUser,
-      redirectTo: "/dashboard",
+      redirectTo: "/?tab=workspace",
     });
 
     res.cookies.set(

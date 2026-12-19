@@ -24,7 +24,7 @@ export async function GET(request) {
 
   const redirectError = (reason) => {
     const res = NextResponse.redirect(
-      `${baseUrl}/dashboard/gmail?gmail_error=${encodeURIComponent(reason)}`,
+      `${baseUrl}/?tab=settings&gmail_error=${encodeURIComponent(reason)}`,
       { status: 302 }
     );
     res.cookies.delete(OAUTH_COOKIE_NAME);
@@ -42,19 +42,16 @@ export async function GET(request) {
       oauthCookieValue,
     });
 
-    const destPath =
-      result.returnTab === "gmail" || result.gmailWarning
-        ? "/dashboard/gmail"
-        : result.returnTab === "settings"
-          ? "/dashboard/settings"
-          : "/dashboard";
+    const targetTab = encodeURIComponent(
+      result.returnTab === "settings" || result.gmailWarning
+        ? "settings"
+        : "workspace"
+    );
     const extraQuery = result.gmailWarning
-      ? `?gmail_error=${encodeURIComponent(result.gmailWarning)}`
-      : result.returnTab === "gmail"
-        ? "?gmail=connected"
-        : "";
+      ? `&gmail_error=${encodeURIComponent(result.gmailWarning)}`
+      : "&gmail=connected";
     const res = NextResponse.redirect(
-      `${baseUrl}${destPath}${extraQuery}`,
+      `${baseUrl}/?tab=${targetTab}${extraQuery}`,
       { status: 302 }
     );
     res.cookies.delete(OAUTH_COOKIE_NAME);

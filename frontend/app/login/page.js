@@ -26,7 +26,7 @@ export default function LoginPage() {
       if (!res.ok) {
         throw new Error(data.detail || "Could not sign in.");
       }
-      window.location.assign(data.redirectTo || "/dashboard");
+      window.location.assign(data.redirectTo || "/?tab=workspace");
     } catch (err) {
       setError(err.message || "Authentication failed.");
     } finally {
@@ -35,7 +35,7 @@ export default function LoginPage() {
   }
 
   function handleGoogleLogin() {
-    window.location.assign("/api/auth/google?intent=login&tab=dashboard");
+    window.location.assign("/api/auth/google?intent=login&tab=workspace");
   }
 
   return (

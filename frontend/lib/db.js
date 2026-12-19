@@ -5,9 +5,12 @@ import mysql from "mysql2/promise";
 import { getOverrideRedis, keys } from "./redis.js";
 
 let pool = null;
-let mysqlUnavailable = false;
+let mysqlRetryAfter = 0;
 let schemaEnsured = false;
+let ensureSchemaPromise = null;
 
+const MYSQL_CONNECT_TIMEOUT_MS = 20000;
+const MYSQL_RETRY_COOLDOWN_MS = 15000;
 const LOCAL_STORE_PATH = path.join(process.cwd(), ".data", "leadmail-local.json");
 
 function hasMysqlConfig() {
@@ -56,7 +59,7 @@ function writeLocalStore(data) {
 }
 
 async function getPool() {
-  if (mysqlUnavailable || !hasMysqlConfig()) return null;
+  if (!hasMysqlConfig() || Date.now() < mysqlRetryAfter) return null;
   if (!pool) {
     pool = mysql.createPool({
       host: process.env.MYSQL_HOST.trim(),
@@ -66,20 +69,30 @@ async function getPool() {
       database: process.env.MYSQL_DATABASE.trim(),
       waitForConnections: true,
       connectionLimit: 5,
-      connectTimeout: 8000,
+      connectTimeout: MYSQL_CONNECT_TIMEOUT_MS,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
     });
   }
   if (!schemaEnsured) {
-    try {
-      await ensureCoreTables(pool);
-      schemaEnsured = true;
-    } catch (err) {
-      console.warn(
-        `[LeadMail DB] MySQL unreachable (${err.code || err.message}); using local fallback store at ${LOCAL_STORE_PATH}`
-      );
-      mysqlUnavailable = true;
-      return null;
+    if (!ensureSchemaPromise) {
+      ensureSchemaPromise = ensureCoreTables(pool)
+        .then(() => {
+          schemaEnsured = true;
+          mysqlRetryAfter = 0;
+        })
+        .catch((err) => {
+          mysqlRetryAfter = Date.now() + MYSQL_RETRY_COOLDOWN_MS;
+          console.warn(
+            `[LeadMail DB] MySQL unreachable (${err.code || err.message}); using local fallback store temporarily and retrying in ${MYSQL_RETRY_COOLDOWN_MS / 1000}s`
+          );
+        })
+        .finally(() => {
+          ensureSchemaPromise = null;
+        });
     }
+    await ensureSchemaPromise;
+    if (!schemaEnsured) return null;
   }
   return pool;
 }

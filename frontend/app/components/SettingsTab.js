@@ -46,6 +46,9 @@ export default function SettingsTab({
   onRemoveSuppression,
   onBackToWorkspace,
   versionInfo,
+  hideGmailSection = false,
+  fullWidth = false,
+  csrfToken = "",
 }) {
   const initial = initUiFromSettings(settings);
   const [form, setForm] = useState(initial.form);
@@ -74,6 +77,9 @@ export default function SettingsTab({
   const [cleaningLegacy, setCleaningLegacy] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState(null);
 
   const importInputRef = useRef(null);
 
@@ -338,8 +344,22 @@ export default function SettingsTab({
   const persona = settings?.persona || null;
 
   return (
-    <div className="settings-wrap">
-      <div className="settings-card">
+    <div
+      className="settings-wrap"
+      style={fullWidth ? { maxWidth: "100%", margin: 0, width: "100%" } : undefined}
+    >
+      <div
+        className="settings-card"
+        style={
+          fullWidth
+            ? {
+                borderRadius: 12,
+                border: "1px solid #C3C5D7",
+                background: "#FFFFFF",
+              }
+            : undefined
+        }
+      >
         <div className="settings-head">
           <div>
             <h1 className="settings-title">Gmail &amp; Sender Profile</h1>
@@ -386,6 +406,7 @@ export default function SettingsTab({
           </div>
         )}
 
+        {!hideGmailSection && (
         <div
           className="settings-section"
           style={{ marginTop: 0, paddingTop: 0, borderTop: "none" }}
@@ -493,7 +514,7 @@ export default function SettingsTab({
                     {needsReconnect
                       ? gmailStatus?.lastError ||
                         "Your Google authorization expired or was revoked. Reconnect Gmail to continue sending."
-                      : "Authorize LeadMail via Google OAuth 2.0 to send emails from your own Gmail address."}
+                      : "Authorize MailCompass via Google OAuth 2.0 to send emails from your own Gmail address."}
                   </p>
                 </div>
 
@@ -543,13 +564,14 @@ export default function SettingsTab({
             </div>
           )}
         </div>
+        )}
 
         <form onSubmit={handleSubmit} noValidate>
-          <div className="settings-section">
+          <div className="settings-section" style={hideGmailSection ? { marginTop: 0, paddingTop: 0, borderTop: "none" } : undefined}>
             <div className="settings-section-head">
-              <h2>2. Sender Profile</h2>
+              <h2>Sender Profile</h2>
               <span className="field-note">
-                {authenticated ? "Saved per user in Redis" : "Connect Gmail first to save"}
+                {authenticated ? "Saved per user in MySQL" : "Sign in to save"}
               </span>
             </div>
 
@@ -1154,7 +1176,56 @@ export default function SettingsTab({
               </span>
             </div>
             <p className="gmail-hint" style={{ marginBottom: 14 }}>
-              Permanently delete your LeadMail account, saved sender profile, active sessions, and encrypted Gmail tokens. This action cannot be undone.
+              Set a password for <strong>{user?.email}</strong> so you can also sign in directly with email and password on the login page.
+            </p>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 16 }}>
+              <input
+                type="password"
+                className="input"
+                style={{ maxWidth: 280 }}
+                placeholder="New password (min 6 characters)"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={savingPassword || newPassword.length < 6}
+                onClick={async () => {
+                  setSavingPassword(true);
+                  setPasswordFeedback(null);
+                  try {
+                    const r = await fetch("/api/auth/password", {
+                      method: "POST",
+                      headers: {
+                        "Content-Type": "application/json",
+                        ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+                      },
+                      credentials: "include",
+                      body: JSON.stringify({ password: newPassword }),
+                    });
+                    const j = await r.json().catch(() => ({}));
+                    if (!r.ok) throw new Error(j.detail || "Failed to save password");
+                    setNewPassword("");
+                    setPasswordFeedback({ ok: true, text: "Password saved in database (hashed)." });
+                  } catch (err) {
+                    setPasswordFeedback({ ok: false, text: err.message });
+                  } finally {
+                    setSavingPassword(false);
+                  }
+                }}
+              >
+                {savingPassword ? "Saving…" : "Save Password"}
+              </button>
+              {passwordFeedback && (
+                <span style={{ fontSize: 12, color: passwordFeedback.ok ? "#065f46" : "#991b1b" }}>
+                  {passwordFeedback.text}
+                </span>
+              )}
+            </div>
+
+            <p className="gmail-hint" style={{ marginBottom: 14 }}>
+              Permanently delete your MailCompass account, saved sender profile, active sessions, and encrypted Gmail tokens. This action cannot be undone.
             </p>
             {!confirmDeleteAccount ? (
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -1188,7 +1259,7 @@ export default function SettingsTab({
                 }}
               >
                 <span style={{ fontSize: 13, color: "#991b1b", fontWeight: 600 }}>
-                  Are you sure? All your LeadMail data will be permanently deleted.
+                  Are you sure? All your MailCompass data will be permanently deleted.
                 </span>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button

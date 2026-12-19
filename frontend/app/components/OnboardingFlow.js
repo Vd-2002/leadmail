@@ -57,8 +57,11 @@ export default function OnboardingFlow({
       <header className="border-b border-[#E2E8F0] bg-white">
         <div className="max-w-4xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <LogoMark className="w-7 h-7 text-[#2563EB]" />
-            <span className="font-bold text-lg tracking-tight">LeadMail</span>
+            <img
+              src="/media/mailcompass-logo.png"
+              alt="MailCompass"
+              className="h-7 w-auto object-contain"
+            />
             <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-blue-50 text-[#2563EB] border border-blue-200">
               First-Time Setup
             </span>
@@ -129,10 +132,10 @@ export default function OnboardingFlow({
             <div className="space-y-5">
               <div>
                 <h1 className="text-2xl font-bold tracking-tight">
-                  Welcome to LeadMail{user?.name ? `, ${user.name.split(" ")[0]}` : ""}!
+                  Welcome to MailCompass{user?.name ? `, ${user.name.split(" ")[0]}` : ""}!
                 </h1>
                 <p className="text-slate-600 text-sm mt-1">
-                  Tell LeadMail about your business once so AI can match your services to each prospect.
+                  Tell MailCompass about your business once so AI can match your services to each prospect.
                 </p>
               </div>
 
@@ -326,7 +329,7 @@ export default function OnboardingFlow({
               </div>
               <div>
                 <h2 className="text-2xl font-bold tracking-tight">
-                  Your LeadMail Workspace is Ready
+                  Your MailCompass Workspace is Ready
                 </h2>
                 <p className="text-slate-600 text-sm mt-2 max-w-md mx-auto">
                   Upload your CSV or Excel lead list, let AI research each company, and generate personalized outreach drafts in seconds.

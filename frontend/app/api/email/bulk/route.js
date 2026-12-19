@@ -40,7 +40,7 @@ export async function POST(request) {
 
       const { campaign, items } = await createCampaign({
         sub,
-        name: payload.name || "LeadMail Campaign",
+        name: payload.name || "MailCompass Campaign",
         items: payload.items || [],
       });
 

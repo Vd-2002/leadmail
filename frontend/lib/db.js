@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import mysql from "mysql2/promise";
@@ -90,6 +91,7 @@ async function ensureCoreTables(dbPool) {
       email VARCHAR(255) NOT NULL,
       name VARCHAR(255) NOT NULL DEFAULT '',
       avatar_url TEXT NULL,
+      password_hash VARCHAR(255) NULL,
       onboarding_completed TINYINT(1) NOT NULL DEFAULT 0,
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL,
@@ -142,6 +144,28 @@ async function ensureCoreTables(dbPool) {
       updated_at BIGINT NOT NULL,
       PRIMARY KEY (user_sub),
       CONSTRAINT fk_profile_user FOREIGN KEY (user_sub) REFERENCES users (sub) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  // Ensure password_hash column exists on pre-existing users tables
+  try {
+    const [cols] = await dbPool.query("SHOW COLUMNS FROM users LIKE 'password_hash'");
+    if (!cols.length) {
+      await dbPool.query("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) NULL AFTER avatar_url");
+    }
+  } catch {
+    // Ignore if already present
+  }
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS user_workspaces (
+      user_sub VARCHAR(128) NOT NULL,
+      file_name VARCHAR(255) NOT NULL DEFAULT '',
+      leads_json LONGTEXT NOT NULL,
+      stats_json TEXT NOT NULL,
+      emails_json LONGTEXT NOT NULL,
+      sent_ids_json TEXT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (user_sub),
+      CONSTRAINT fk_workspace_user FOREIGN KEY (user_sub) REFERENCES users (sub) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 }
@@ -471,4 +495,272 @@ export async function saveUserProfile(sub, profile) {
   const store = readLocalStore();
   store.profiles[sub] = profile;
   writeLocalStore(store);
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password), salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasswordHash(password, storedHash) {
+  if (!storedHash || !storedHash.startsWith("scrypt:")) return false;
+  const [, salt, hex] = storedHash.split(":");
+  if (!salt || !hex) return false;
+  const expected = Buffer.from(hex, "hex");
+  const actual = crypto.scryptSync(String(password), salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+export async function getUserByEmail(email) {
+  const norm = String(email || "").trim().toLowerCase();
+  if (!norm) return null;
+  const db = await getPool();
+  if (db) {
+    const [rows] = await db.query(
+      "SELECT sub, email, name, avatar_url, password_hash, onboarding_completed, created_at, updated_at, last_login_at FROM users WHERE email = ? LIMIT 1",
+      [norm]
+    );
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      sub: r.sub,
+      email: r.email,
+      name: r.name || "",
+      avatarUrl: r.avatar_url || "",
+      passwordHash: r.password_hash || "",
+      onboardingCompleted: Boolean(r.onboarding_completed),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      lastLoginAt: Number(r.last_login_at),
+    };
+  }
+  const store = readLocalStore();
+  return Object.values(store.users).find((u) => u.email === norm) || null;
+}
+
+export async function registerWithPassword({ email, password, name }) {
+  const normEmail = String(email || "").trim().toLowerCase();
+  if (!normEmail || !normEmail.includes("@")) {
+    throw Object.assign(new Error("Please enter a valid email address."), { status: 400 });
+  }
+  if (!password || String(password).length < 6) {
+    throw Object.assign(new Error("Password must be at least 6 characters."), { status: 400 });
+  }
+
+  const existing = await getUserByEmail(normEmail);
+  if (existing) {
+    if (!existing.passwordHash) {
+      const passwordHash = hashPassword(password);
+      const now = Date.now();
+      const db = await getPool();
+      if (db) {
+        await db.query(
+          "UPDATE users SET password_hash = ?, name = COALESCE(NULLIF(?, ''), name), last_login_at = ?, updated_at = ? WHERE sub = ?",
+          [passwordHash, String(name || "").trim(), now, now, existing.sub]
+        );
+        const user = await getUserBySub(existing.sub);
+        return { user, isNewUser: false };
+      }
+      const store = readLocalStore();
+      if (store.users[existing.sub]) {
+        store.users[existing.sub].passwordHash = passwordHash;
+        store.users[existing.sub].lastLoginAt = now;
+        store.users[existing.sub].updatedAt = now;
+        writeLocalStore(store);
+      }
+      return { user: store.users[existing.sub], isNewUser: false };
+    }
+    throw Object.assign(
+      new Error("An account with this email already exists. Please sign in instead."),
+      { status: 409 }
+    );
+  }
+
+  const sub = `local_${crypto.randomBytes(12).toString("hex")}`;
+  const passwordHash = hashPassword(password);
+  const displayName = String(name || normEmail.split("@")[0]).trim();
+  const now = Date.now();
+
+  const db = await getPool();
+  if (db) {
+    await db.query(
+      `INSERT INTO users (sub, email, name, avatar_url, password_hash, onboarding_completed, created_at, updated_at, last_login_at)
+       VALUES (?, ?, ?, '', ?, 0, ?, ?, ?)`,
+      [sub, normEmail, displayName, passwordHash, now, now, now]
+    );
+    const user = await getUserBySub(sub);
+    return { user, isNewUser: true };
+  }
+
+  const store = readLocalStore();
+  const user = {
+    sub,
+    email: normEmail,
+    name: displayName,
+    avatarUrl: "",
+    passwordHash,
+    onboardingCompleted: false,
+    createdAt: now,
+    updatedAt: now,
+    lastLoginAt: now,
+  };
+  store.users[sub] = user;
+  writeLocalStore(store);
+  return { user, isNewUser: true };
+}
+
+export async function verifyPasswordLogin({ email, password }) {
+  const normEmail = String(email || "").trim().toLowerCase();
+  if (!normEmail || !password) {
+    throw Object.assign(new Error("Email and password are required."), { status: 400 });
+  }
+
+  const existing = await getUserByEmail(normEmail);
+  if (!existing) {
+    throw Object.assign(new Error("Invalid email or password."), { status: 401 });
+  }
+
+  const now = Date.now();
+  if (!existing.passwordHash) {
+    // First-time password setup for an account originally created via Google Sign-In
+    const newHash = hashPassword(password);
+    const db = await getPool();
+    if (db) {
+      await db.query(
+        "UPDATE users SET password_hash = ?, last_login_at = ?, updated_at = ? WHERE sub = ?",
+        [newHash, now, now, existing.sub]
+      );
+    } else {
+      const store = readLocalStore();
+      if (store.users[existing.sub]) {
+        store.users[existing.sub].passwordHash = newHash;
+        store.users[existing.sub].lastLoginAt = now;
+        store.users[existing.sub].updatedAt = now;
+        writeLocalStore(store);
+      }
+    }
+    return existing;
+  }
+
+  if (!verifyPasswordHash(password, existing.passwordHash)) {
+    throw Object.assign(new Error("Invalid email or password."), { status: 401 });
+  }
+  const db = await getPool();
+  if (db) {
+    await db.query("UPDATE users SET last_login_at = ?, updated_at = ? WHERE sub = ?", [
+      now,
+      now,
+      existing.sub,
+    ]);
+  } else {
+    const store = readLocalStore();
+    if (store.users[existing.sub]) {
+      store.users[existing.sub].lastLoginAt = now;
+      store.users[existing.sub].updatedAt = now;
+      writeLocalStore(store);
+    }
+  }
+  return existing;
+}
+
+export async function setAccountPassword(sub, password) {
+  if (!password || String(password).length < 6) {
+    throw Object.assign(new Error("Password must be at least 6 characters."), { status: 400 });
+  }
+  const passwordHash = hashPassword(password);
+  const now = Date.now();
+  const db = await getPool();
+  if (db) {
+    await db.query(
+      "UPDATE users SET password_hash = ?, updated_at = ? WHERE sub = ?",
+      [passwordHash, now, sub]
+    );
+    return { ok: true };
+  }
+  const store = readLocalStore();
+  if (store.users[sub]) {
+    store.users[sub].passwordHash = passwordHash;
+    store.users[sub].updatedAt = now;
+    writeLocalStore(store);
+  }
+  return { ok: true };
+}
+
+export async function getUserWorkspace(sub) {
+  if (!sub) return null;
+  const db = await getPool();
+  if (db) {
+    const [rows] = await db.query(
+      "SELECT file_name, leads_json, stats_json, emails_json, sent_ids_json, updated_at FROM user_workspaces WHERE user_sub = ? LIMIT 1",
+      [sub]
+    );
+    if (!rows.length) return null;
+    const r = rows[0];
+    try {
+      return {
+        fileName: r.file_name || "",
+        leads: JSON.parse(r.leads_json || "[]"),
+        stats: JSON.parse(r.stats_json || "null"),
+        emails: JSON.parse(r.emails_json || "{}"),
+        sentIds: JSON.parse(r.sent_ids_json || "{}"),
+        updatedAt: Number(r.updated_at),
+      };
+    } catch {
+      return null;
+    }
+  }
+  const store = readLocalStore();
+  return store.workspaces?.[sub] || null;
+}
+
+export async function saveUserWorkspace(sub, { fileName, leads, stats, emails, sentIds }) {
+  if (!sub) return;
+  const now = Date.now();
+  const db = await getPool();
+  if (db) {
+    await db.query(
+      `REPLACE INTO user_workspaces
+       (user_sub, file_name, leads_json, stats_json, emails_json, sent_ids_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        sub,
+        String(fileName || "").slice(0, 255),
+        JSON.stringify(leads || []),
+        JSON.stringify(stats || null),
+        JSON.stringify(emails || {}),
+        JSON.stringify(sentIds || {}),
+        now,
+      ]
+    );
+    return { ok: true, updatedAt: now };
+  }
+  const store = readLocalStore();
+  store.workspaces = store.workspaces || {};
+  store.workspaces[sub] = {
+    fileName: String(fileName || ""),
+    leads: leads || [],
+    stats: stats || null,
+    emails: emails || {},
+    sentIds: sentIds || {},
+    updatedAt: now,
+  };
+  writeLocalStore(store);
+  return { ok: true, updatedAt: now };
+}
+
+export async function clearUserWorkspace(sub) {
+  if (!sub) return;
+  const db = await getPool();
+  if (db) {
+    await db.query("DELETE FROM user_workspaces WHERE user_sub = ?", [sub]);
+    return { ok: true };
+  }
+  const store = readLocalStore();
+  if (store.workspaces) {
+    delete store.workspaces[sub];
+    writeLocalStore(store);
+  }
+  return { ok: true };
 }

@@ -65,19 +65,19 @@ export async function startGoogleOAuth({
     OAUTH_STATE_TTL_SECONDS
   );
 
-  const scopes = intent === "gmail" ? OAUTH_SCOPES : LOGIN_SCOPES;
+  const scopes = OAUTH_SCOPES;
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
     scope: scopes.join(" "),
-    access_type: intent === "gmail" ? "offline" : "online",
+    access_type: "offline",
     include_granted_scopes: "true",
     state,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
   });
-  if (intent === "gmail" && forceConsent) {
+  if (forceConsent) {
     params.set("prompt", "consent select_account");
   } else {
     params.set("prompt", "select_account");

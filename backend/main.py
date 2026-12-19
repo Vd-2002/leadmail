@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 load_dotenv()
 logger = logging.getLogger("leadmail")
 CACHE_VERSION = "2026-12-11-v2"
-app = FastAPI(title="LeadMail API")
+app = FastAPI(title="MailCompass API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
@@ -903,7 +903,7 @@ def _get_git_sha() -> str:
 def root():
     return {
         "ok": True,
-        "service": "leadmail-backend",
+        "service": "mailcompass-backend",
         "health": "/api/health",
         "version": "/api/version",
     }

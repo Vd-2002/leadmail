@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `email` VARCHAR(255) NOT NULL,
   `name` VARCHAR(255) NOT NULL DEFAULT '',
   `avatar_url` TEXT NULL,
+  `password_hash` VARCHAR(255) NULL,
   `onboarding_completed` TINYINT(1) NOT NULL DEFAULT 0,
   `created_at` BIGINT NOT NULL,
   `updated_at` BIGINT NOT NULL,
@@ -70,6 +71,20 @@ CREATE TABLE IF NOT EXISTS `user_profiles` (
   `updated_at` BIGINT NOT NULL,
   PRIMARY KEY (`user_sub`),
   CONSTRAINT `fk_profile_user`
+    FOREIGN KEY (`user_sub`) REFERENCES `users` (`sub`)
+    ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `user_workspaces` (
+  `user_sub` VARCHAR(128) NOT NULL,
+  `file_name` VARCHAR(255) NOT NULL DEFAULT '',
+  `leads_json` LONGTEXT NOT NULL,
+  `stats_json` TEXT NOT NULL,
+  `emails_json` LONGTEXT NOT NULL,
+  `sent_ids_json` TEXT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`user_sub`),
+  CONSTRAINT `fk_workspace_user`
     FOREIGN KEY (`user_sub`) REFERENCES `users` (`sub`)
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

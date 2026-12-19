@@ -1,12 +1,76 @@
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap");
-
-:root {
-  --font-inter: "Inter", "IBM Plex Sans", system-ui, sans-serif;
-  --font-manrope: "Manrope", "Inter", system-ui, sans-serif;
-}
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap");
 
 @tailwind components;
 @tailwind utilities;
+
+.material-symbols-outlined,
+.material-symbols-rounded,
+.material-symbols-sharp,
+.material-icons {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+}
+
+@keyframes pulseSoft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.88); }
+}
+
+@keyframes slideLoop {
+  0% { transform: translateY(4px); opacity: 0; }
+  12% { transform: translateY(0); opacity: 1; }
+  88% { transform: translateY(0); opacity: 1; }
+  100% { transform: translateY(-4px); opacity: 0; }
+}
+
+@keyframes progressSweep {
+  0% { transform: scaleX(0.18); }
+  50% { transform: scaleX(0.92); }
+  100% { transform: scaleX(0.18); }
+}
+
+.anim-pulse-dot {
+  animation: pulseSoft 2.2s ease-in-out infinite;
+}
+
+.anim-slide-loop {
+  animation: slideLoop 4.8s ease-in-out infinite;
+}
+
+.anim-progress-sweep {
+  transform-origin: left center;
+  animation: progressSweep 4.8s ease-in-out infinite;
+}
+
+.bg-pattern-dots {
+  background-color: #F8F9FF;
+  background-image: radial-gradient(rgba(0, 57, 170, 0.12) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.bg-pattern-grid {
+  background-color: #EFF4FF;
+  background-image:
+    linear-gradient(to right, rgba(11, 28, 48, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(11, 28, 48, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.bg-pattern-compass {
+  background-color: #0B1C30;
+  background-image:
+    radial-gradient(circle at 85% 20%, rgba(10, 78, 219, 0.28) 0%, transparent 45%),
+    radial-gradient(circle at 15% 85%, rgba(2, 132, 199, 0.2) 0%, transparent 40%),
+    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
 
 :root {
   --bg: #f7f8fa;

@@ -1,19 +1,9 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "LeadMail – AI-Powered Personalized Email Outreach Platform",
+  title: "MailCompass — Human-Crafted AI Email Outreach",
   description:
-    "Generate personalized sales emails with LeadMail. Research prospects, import CSV and Excel leads, create AI-powered outreach emails and send through Gmail from one workspace.",
-  keywords: [
-    "AI Email Generator",
-    "Cold Email Generator",
-    "AI Cold Email Writer",
-    "Personalized Email Generator",
-    "Sales Email Generator",
-    "Email Outreach Tool",
-    "AI Lead Research Tool",
-    "Gmail Outreach Tool",
-  ],
+    "MailCompass reads each prospect's public website, prepares a tailored first draft around your real services, and waits for your personal review before sending from Gmail.",
 };
 
 export const viewport = {
@@ -24,7 +14,27 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en" className="scroll-smooth">
-      <body className="font-sans antialiased bg-white text-[#0F172A]">{children}</body>
+      <head>
+        <link
+          href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&display=swap"
+          rel="stylesheet"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap"
+          rel="stylesheet"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap"
+          rel="stylesheet"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="bg-light-surface text-light-on-surface font-body antialiased selection:bg-light-tertiary-container selection:text-light-on-tertiary-container">
+        {children}
+      </body>
     </html>
   );
 }

@@ -899,6 +899,16 @@ def _get_git_sha() -> str:
         return "unknown"
 
 
+@app.get("/")
+def root():
+    return {
+        "ok": True,
+        "service": "leadmail-backend",
+        "health": "/api/health",
+        "version": "/api/version",
+    }
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}

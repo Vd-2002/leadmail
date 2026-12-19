@@ -8,7 +8,9 @@ import {
   SpinnerIcon,
   UploadIcon,
 } from "./components/Icons";
+import LandingPage from "./components/LandingPage";
 import LeadList from "./components/LeadList";
+import OnboardingFlow from "./components/OnboardingFlow";
 import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
@@ -39,6 +41,7 @@ const OAUTH_ERROR_MESSAGES = {
 };
 
 export default function Home() {
+  const [sessionLoaded, setSessionLoaded] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [user, setUser] = useState(null);
   const [csrfToken, setCsrfToken] = useState("");
@@ -149,6 +152,8 @@ export default function Home() {
       }
     } catch {
       // Handled gracefully
+    } finally {
+      setSessionLoaded(true);
     }
   }, []);
 
@@ -158,10 +163,17 @@ export default function Home() {
       const tab = params.get("tab");
       const gmail = params.get("gmail");
       const gmailError = params.get("gmail_error");
+      const welcome = params.get("welcome");
+      const authParam = params.get("auth");
 
-      if (tab === "settings" || gmail || gmailError) {
+      if (tab === "onboarding") {
+        setActiveTab("onboarding");
+      } else if (tab === "settings" || gmail || gmailError) {
         setActiveTab("settings");
+      } else if (tab === "workspace") {
+        setActiveTab("workspace");
       }
+
       if (gmail === "connected") {
         setOauthNotice({
           type: "success",
@@ -174,8 +186,13 @@ export default function Home() {
             OAUTH_ERROR_MESSAGES[gmailError] ||
             "Could not connect your Gmail account. Please try again.",
         });
+      } else if (welcome === "1") {
+        pushToast("Welcome to LeadMail! Complete your quick setup to get started.");
+      } else if (authParam === "success") {
+        pushToast("Signed in to LeadMail");
       }
-      if (tab || gmail || gmailError) {
+
+      if (tab || gmail || gmailError || welcome || authParam) {
         window.history.replaceState({}, "", "/");
       }
     }
@@ -209,12 +226,34 @@ export default function Home() {
     };
   }
 
+  async function signInWithGoogle() {
+    setErr("");
+    try {
+      const r = await fetch(`/api/auth/google?mode=json&intent=login&tab=workspace`, {
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok || !j.authorizationUrl) {
+        const msg = j.detail || "Could not start Google Sign-In.";
+        pushToast(msg, "error");
+        return;
+      }
+      window.location.assign(j.authorizationUrl);
+    } catch {
+      pushToast("Could not start Google Sign-In. Please try again.", "error");
+    }
+  }
+
   async function connectGmail() {
     setErr("");
     try {
-      const r = await fetch(`/api/auth/google?mode=json&tab=${encodeURIComponent(activeTab)}`, {
-        credentials: "include",
-      });
+      const targetTab = activeTab === "onboarding" ? "onboarding" : "settings";
+      const r = await fetch(
+        `/api/auth/google?mode=json&intent=gmail&tab=${encodeURIComponent(targetTab)}`,
+        {
+          credentials: "include",
+        }
+      );
       const j = await parseResponse(r);
       if (!r.ok || !j.authorizationUrl) {
         const msg = j.detail || "Could not start Google OAuth authorization.";
@@ -227,6 +266,34 @@ export default function Home() {
       const msg = "Could not start Google OAuth flow. Please try again.";
       setOauthNotice({ type: "error", message: msg });
       pushToast(msg, "error");
+    }
+  }
+
+  async function handleDeleteAccount() {
+    setErr("");
+    try {
+      const r = await fetch("/api/auth/account", {
+        method: "DELETE",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const j = await parseResponse(r);
+      if (!r.ok) {
+        const msg = j.detail || "Could not delete account.";
+        setErr(msg);
+        pushToast(msg, "error");
+        return;
+      }
+      setAuthenticated(false);
+      setUser(null);
+      setCsrfToken("");
+      setSenderSettings({});
+      setLeads([]);
+      setEmails({});
+      setActiveTab("workspace");
+      pushToast("Your LeadMail account has been deleted.");
+    } catch {
+      pushToast("Could not delete account. Please try again.", "error");
     }
   }
 
@@ -883,6 +950,65 @@ export default function Home() {
   const activeLead = leads.find((l) => l.id === sel) || null;
   const activeMail = activeLead ? emails[activeLead.id] : null;
 
+  if (!sessionLoaded) {
+    return (
+      <div className="min-h-screen bg-white flex items-center justify-center text-[#0F172A]">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-600">
+          <SpinnerIcon size={18} />
+          <span>Loading LeadMail…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <>
+        <LandingPage onSignIn={signInWithGoogle} onConnectGmail={connectGmail} />
+        {toasts.length > 0 && (
+          <div className="toast-wrap" aria-live="polite">
+            {toasts.map((t) => (
+              <div key={t.id} className={`toast${t.type === "error" ? " error" : ""}`}>
+                {t.type !== "error" && <CheckIcon size={14} />}
+                <span>{t.message}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (!user?.onboardingCompleted || activeTab === "onboarding") {
+    return (
+      <>
+        <OnboardingFlow
+          user={user}
+          gmailStatus={gmailStatus}
+          initialSettings={senderSettings}
+          csrfToken={csrfToken}
+          onConnectGmail={connectGmail}
+          onLogout={handleLogout}
+          onComplete={async () => {
+            await refreshAccountState();
+            setActiveTab("workspace");
+            pushToast("Welcome to your LeadMail workspace!");
+          }}
+        />
+        {toasts.length > 0 && (
+          <div className="toast-wrap" aria-live="polite">
+            {toasts.map((t) => (
+              <div key={t.id} className={`toast${t.type === "error" ? " error" : ""}`}>
+                {t.type !== "error" && <CheckIcon size={14} />}
+                <span>{t.message}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -1043,6 +1169,7 @@ export default function Home() {
             onDisconnectGmail={disconnectGmail}
             onVerifyGmail={verifyGmailConnection}
             onLogout={handleLogout}
+            onDeleteAccount={handleDeleteAccount}
             onSave={saveSettings}
             onCleanupLegacy={cleanupLegacySettings}
             onResetAll={resetAllSettings}

@@ -17,25 +17,33 @@ export async function GET(request) {
     const sub = auth.session.sub;
     const campaignId = request.nextUrl.searchParams.get("campaignId");
 
-    if (campaignId) {
-      const [state, usage] = await Promise.all([
-        getCampaignState(sub, campaignId),
+    try {
+      if (campaignId) {
+        const [state, usage] = await Promise.all([
+          getCampaignState(sub, campaignId),
+          getDailyUsage(sub),
+        ]);
+        return NextResponse.json({ ...state, usage });
+      }
+
+      const [campaigns, usage, suppressed] = await Promise.all([
+        listCampaigns(sub),
         getDailyUsage(sub),
+        listSuppressed(sub),
       ]);
-      return NextResponse.json({ ...state, usage });
+
+      return NextResponse.json({
+        campaigns,
+        usage,
+        suppressed,
+      });
+    } catch {
+      return NextResponse.json({
+        campaigns: [],
+        usage: { sentToday: 0, dailyLimit: 250 },
+        suppressed: [],
+      });
     }
-
-    const [campaigns, usage, suppressed] = await Promise.all([
-      listCampaigns(sub),
-      getDailyUsage(sub),
-      listSuppressed(sub),
-    ]);
-
-    return NextResponse.json({
-      campaigns,
-      usage,
-      suppressed,
-    });
   } catch (err) {
     return NextResponse.json(
       { detail: err.message || "Could not load email status." },

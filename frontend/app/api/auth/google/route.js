@@ -7,10 +7,12 @@ export const dynamic = "force-dynamic";
 export async function GET(request) {
   try {
     const mode = request.nextUrl.searchParams.get("mode") || "redirect";
-    const returnTab = request.nextUrl.searchParams.get("tab") || "settings";
+    const returnTab = request.nextUrl.searchParams.get("tab") || "workspace";
+    const intent = request.nextUrl.searchParams.get("intent") === "gmail" ? "gmail" : "login";
     const { authUrl, oauthCookieValue } = await startGoogleOAuth({
       forceConsent: true,
       returnTab,
+      intent,
     });
 
     const response =

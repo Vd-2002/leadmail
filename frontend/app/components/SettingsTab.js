@@ -37,6 +37,7 @@ export default function SettingsTab({
   onDisconnectGmail,
   onVerifyGmail,
   onLogout,
+  onDeleteAccount,
   onSave,
   onCleanupLegacy,
   onResetAll,
@@ -71,6 +72,8 @@ export default function SettingsTab({
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [cleaningLegacy, setCleaningLegacy] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const importInputRef = useRef(null);
 
@@ -1137,6 +1140,81 @@ export default function SettingsTab({
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {authenticated && (
+          <div className="settings-section" style={{ borderColor: "#fecaca" }}>
+            <div className="settings-section-head">
+              <h2 style={{ color: "#991b1b" }}>4. Account Management &amp; Deletion</h2>
+              <span className="field-note">
+                Signed in as {user?.email || "your Google account"}
+              </span>
+            </div>
+            <p className="gmail-hint" style={{ marginBottom: 14 }}>
+              Permanently delete your LeadMail account, saved sender profile, active sessions, and encrypted Gmail tokens. This action cannot be undone.
+            </p>
+            {!confirmDeleteAccount ? (
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={onLogout}
+                >
+                  Sign out
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => setConfirmDeleteAccount(true)}
+                >
+                  Delete Account
+                </button>
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 10,
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <span style={{ fontSize: 13, color: "#991b1b", fontWeight: 600 }}>
+                  Are you sure? All your LeadMail data will be permanently deleted.
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={deletingAccount}
+                    onClick={() => setConfirmDeleteAccount(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={deletingAccount}
+                    onClick={async () => {
+                      setDeletingAccount(true);
+                      try {
+                        await onDeleteAccount?.();
+                      } finally {
+                        setDeletingAccount(false);
+                      }
+                    }}
+                  >
+                    {deletingAccount ? "Deleting…" : "Confirm Permanent Delete"}
+                  </button>
+                </div>
               </div>
             )}
           </div>

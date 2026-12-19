@@ -1,0 +1,16 @@
+{
+  "users": {},
+  "sessions": {
+    "pa1JJLAX0JdG9sddQgM7JqmeSSJPti-x": {
+      "sid": "pa1JJLAX0JdG9sddQgM7JqmeSSJPti-x",
+      "sub": "user-sub-test",
+      "email": "user@example.com",
+      "name": "Google Account Display Name",
+      "createdAt": 1797656299642,
+      "expiresAt": 1798865899642
+    }
+  },
+  "oauthStates": {},
+  "gmailConnections": {},
+  "profiles": {}
+}

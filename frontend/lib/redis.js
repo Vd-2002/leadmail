@@ -7,6 +7,10 @@ export function setRedisClientForTest(client) {
   overrideClient = client;
 }
 
+export function getOverrideRedis() {
+  return overrideClient;
+}
+
 export function getRedis() {
   if (overrideClient) return overrideClient;
   if (cachedClient) return cachedClient;

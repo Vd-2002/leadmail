@@ -6,10 +6,17 @@ import {
   encryptToken,
   sha256Hex,
 } from "./crypto.js";
-import { getRedis, keys } from "./redis.js";
+import {
+  consumeOAuthState,
+  getGmailConnection,
+  saveGmailConnection,
+  saveOAuthState,
+  upsertUser,
+} from "./db.js";
 import { createUserSession } from "./session.js";
 
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+export const LOGIN_SCOPES = ["openid", "email", "profile"];
 export const OAUTH_SCOPES = [
   "openid",
   "email",
@@ -33,7 +40,8 @@ export function getGoogleOAuthConfig() {
 
 export async function startGoogleOAuth({
   forceConsent = true,
-  returnTab = "settings",
+  returnTab = "workspace",
+  intent = "login",
 } = {}) {
   const { clientId, redirectUri } = getGoogleOAuthConfig();
   const state = crypto.randomBytes(32).toString("base64url");
@@ -45,31 +53,34 @@ export async function startGoogleOAuth({
   const csrfBinding = crypto.randomBytes(24).toString("base64url");
   const stateHash = sha256Hex(state);
 
-  const redis = getRedis();
-  await redis.set(
-    keys.oauthState(stateHash),
+  await saveOAuthState(
+    stateHash,
     {
       codeVerifier,
       csrfBinding,
       returnTab,
+      intent,
       createdAt: Date.now(),
     },
-    { ex: OAUTH_STATE_TTL_SECONDS }
+    OAUTH_STATE_TTL_SECONDS
   );
 
+  const scopes = intent === "gmail" ? OAUTH_SCOPES : LOGIN_SCOPES;
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: OAUTH_SCOPES.join(" "),
-    access_type: "offline",
-    include_granted_scopes: "false",
+    scope: scopes.join(" "),
+    access_type: intent === "gmail" ? "offline" : "online",
+    include_granted_scopes: "true",
     state,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
   });
-  if (forceConsent) {
+  if (intent === "gmail" && forceConsent) {
     params.set("prompt", "consent select_account");
+  } else {
+    params.set("prompt", "select_account");
   }
 
   return {
@@ -93,10 +104,7 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
     });
   }
 
-  const redis = getRedis();
-  const stateKey = keys.oauthState(actualStateHash);
-  const storedState = await redis.get(stateKey);
-  await redis.del(stateKey);
+  const storedState = await consumeOAuthState(actualStateHash);
 
   if (
     !storedState ||
@@ -107,6 +115,7 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
     });
   }
 
+  const intent = storedState.intent === "gmail" ? "gmail" : "login";
   const { clientId, clientSecret, redirectUri } = getGoogleOAuthConfig();
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -135,12 +144,6 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
       .map((s) => s.trim())
       .filter(Boolean)
   );
-  if (!grantedScopes.has(GMAIL_SEND_SCOPE)) {
-    throw Object.assign(
-      new Error("Gmail send permission was not granted."),
-      { code: "insufficient_scope" }
-    );
-  }
 
   if (!tokenData.id_token) {
     throw Object.assign(new Error("Google did not return an ID token."), {
@@ -165,6 +168,7 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
   const sub = String(payload?.sub || "").trim();
   const email = String(payload?.email || "").trim().toLowerCase();
   const name = String(payload?.name || "").trim();
+  const avatarUrl = String(payload?.picture || "").trim();
   const emailVerified = Boolean(payload?.email_verified);
 
   if (!sub || !email || !emailVerified) {
@@ -174,61 +178,57 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
     );
   }
 
-  const existingConn = await redis.get(keys.gmail(sub));
-  let encryptedRefreshToken = "";
-
-  if (tokenData.refresh_token) {
-    encryptedRefreshToken = encryptToken(tokenData.refresh_token, sub);
-  } else if (existingConn?.encryptedRefreshToken) {
-    encryptedRefreshToken = existingConn.encryptedRefreshToken;
-  } else {
-    throw Object.assign(
-      new Error(
-        "Google did not return a refresh token. Please reconnect and approve offline access."
-      ),
-      { code: "no_refresh_token" }
-    );
-  }
-
-  const expiresInSec = Math.max(60, Number(tokenData.expires_in || 3600));
-  const accessTokenExpiresAt = Date.now() + expiresInSec * 1000;
-  const encryptedAccessToken = encryptToken(tokenData.access_token, sub);
+  const { user, isNewUser } = await upsertUser({ sub, email, name, avatarUrl });
+  const existingConn = await getGmailConnection(sub);
   const now = Date.now();
+  let gmailWarning = "";
 
-  const existingUser = await redis.get(keys.user(sub));
-  await redis.set(keys.user(sub), {
-    sub,
-    email,
-    name: name || existingUser?.name || "",
-    createdAt: existingUser?.createdAt || now,
-    updatedAt: now,
-  });
+  if (grantedScopes.has(GMAIL_SEND_SCOPE)) {
+    let encryptedRefreshToken = "";
+    if (tokenData.refresh_token) {
+      encryptedRefreshToken = encryptToken(tokenData.refresh_token, sub);
+    } else if (existingConn?.encryptedRefreshToken) {
+      encryptedRefreshToken = existingConn.encryptedRefreshToken;
+    }
 
-  await redis.set(keys.gmail(sub), {
-    sub,
-    email,
-    encryptedRefreshToken,
-    encryptedAccessToken,
-    accessTokenExpiresAt,
-    scopes: Array.from(grantedScopes),
-    status: "connected",
-    lastError: "",
-    connectedAt: existingConn?.connectedAt || now,
-    updatedAt: now,
-  });
+    if (encryptedRefreshToken) {
+      const expiresInSec = Math.max(60, Number(tokenData.expires_in || 3600));
+      const accessTokenExpiresAt = now + expiresInSec * 1000;
+      const encryptedAccessToken = encryptToken(tokenData.access_token, sub);
+      await saveGmailConnection(sub, {
+        sub,
+        email,
+        encryptedRefreshToken,
+        encryptedAccessToken,
+        accessTokenExpiresAt,
+        scopes: Array.from(grantedScopes),
+        status: "connected",
+        lastError: "",
+        connectedAt: existingConn?.connectedAt || now,
+        updatedAt: now,
+      });
+    } else if (intent === "gmail") {
+      gmailWarning = "no_refresh_token";
+    }
+  } else if (intent === "gmail") {
+    gmailWarning = "insufficient_scope";
+  }
 
   const session = await createUserSession({
     sub,
     email,
-    name: name || existingUser?.name || "",
+    name: name || user?.name || "",
   });
 
   return {
     sub,
     email,
-    name: name || existingUser?.name || "",
+    name: name || user?.name || "",
+    isNewUser,
+    onboardingCompleted: Boolean(user?.onboardingCompleted),
+    gmailWarning,
     cookieValue: session.cookieValue,
-    returnTab: storedState.returnTab || "settings",
+    returnTab: storedState.returnTab || (user?.onboardingCompleted ? "workspace" : "onboarding"),
   };
 }
 
@@ -244,8 +244,7 @@ export async function getGmailConnectionSummary(sub) {
     };
   }
 
-  const redis = getRedis();
-  const conn = await redis.get(keys.gmail(sub));
+  const conn = await getGmailConnection(sub);
   if (!conn) {
     return {
       connected: false,
@@ -269,10 +268,9 @@ export async function getGmailConnectionSummary(sub) {
 }
 
 export async function markConnectionStatus(sub, status, lastError = "") {
-  const redis = getRedis();
-  const existing = await redis.get(keys.gmail(sub));
+  const existing = await getGmailConnection(sub);
   if (!existing) return;
-  await redis.set(keys.gmail(sub), {
+  await saveGmailConnection(sub, {
     ...existing,
     status,
     lastError: String(lastError || "").slice(0, 300),
@@ -283,8 +281,7 @@ export async function markConnectionStatus(sub, status, lastError = "") {
 }
 
 export async function getValidAccessToken(sub, { forceRefresh = false } = {}) {
-  const redis = getRedis();
-  const conn = await redis.get(keys.gmail(sub));
+  const conn = await getGmailConnection(sub);
 
   if (!conn || conn.status === "disconnected" || !conn.encryptedRefreshToken) {
     throw Object.assign(
@@ -379,7 +376,7 @@ export async function getValidAccessToken(sub, { forceRefresh = false } = {}) {
     ? encryptToken(tokenData.refresh_token, sub)
     : conn.encryptedRefreshToken;
 
-  await redis.set(keys.gmail(sub), {
+  await saveGmailConnection(sub, {
     ...conn,
     encryptedRefreshToken: nextRefreshEncrypted,
     encryptedAccessToken: encryptToken(tokenData.access_token, sub),
@@ -393,8 +390,7 @@ export async function getValidAccessToken(sub, { forceRefresh = false } = {}) {
 }
 
 export async function disconnectGmail(sub) {
-  const redis = getRedis();
-  const conn = await redis.get(keys.gmail(sub));
+  const conn = await getGmailConnection(sub);
 
   if (conn?.encryptedRefreshToken) {
     try {
@@ -411,7 +407,7 @@ export async function disconnectGmail(sub) {
     }
   }
 
-  await redis.set(keys.gmail(sub), {
+  await saveGmailConnection(sub, {
     sub,
     email: conn?.email || "",
     encryptedRefreshToken: "",
@@ -420,7 +416,7 @@ export async function disconnectGmail(sub) {
     scopes: [],
     status: "disconnected",
     lastError: "",
-    connectedAt: conn?.connectedAt || null,
+    connectedAt: conn?.connectedAt || Date.now(),
     updatedAt: Date.now(),
   });
 

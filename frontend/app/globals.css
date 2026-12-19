@@ -1,4 +1,12 @@
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap");
+
+:root {
+  --font-inter: "Inter", "IBM Plex Sans", system-ui, sans-serif;
+  --font-manrope: "Manrope", "Inter", system-ui, sans-serif;
+}
+
+@tailwind components;
+@tailwind utilities;
 
 :root {
   --bg: #f7f8fa;

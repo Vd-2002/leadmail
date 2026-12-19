@@ -10,7 +10,7 @@ import {
   normalizeProfile,
   validateProfile,
 } from "../../../lib/profile";
-import { getRedis, keys } from "../../../lib/redis";
+import { getUserProfile, saveUserProfile } from "../../../lib/db";
 import { getSession, requireAuth } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
@@ -67,8 +67,7 @@ export async function GET(request) {
       return NextResponse.json(formatReadResponse(null, { source: "none" }));
     }
 
-    const redis = getRedis();
-    const saved = await redis.get(keys.settings(session.sub));
+    const saved = await getUserProfile(session.sub);
     if (!saved) {
       return NextResponse.json(formatReadResponse(null, { source: "default" }));
     }
@@ -122,8 +121,6 @@ export async function POST(request) {
 
     const profileHash = await computeProfileHash(profile);
     const submittedHash = String(body.persona_profile_hash || body.profile_hash || "");
-    const redis = getRedis();
-    const key = keys.settings(auth.session.sub);
 
     let persona = null;
     if (body.persona !== undefined && body.persona !== null) {
@@ -138,8 +135,8 @@ export async function POST(request) {
       if (!allowedSet.has(k)) delete record[k];
     }
 
-    await redis.set(key, record);
-    const stored = await redis.get(key);
+    await saveUserProfile(auth.session.sub, record);
+    const stored = await getUserProfile(auth.session.sub);
 
     return NextResponse.json(
       formatReadResponse(stored, {
@@ -162,16 +159,14 @@ export async function DELETE(request) {
     if (auth.error) return auth.error;
 
     const mode = request.nextUrl?.searchParams?.get("mode") || "all";
-    const redis = getRedis();
-    const key = keys.settings(auth.session.sub);
 
     if (mode === "legacy") {
-      const existing = await redis.get(key);
+      const existing = await getUserProfile(auth.session.sub);
       const cleaned = normalizeProfile(existing || {});
       if (isProfileComplete(cleaned)) {
         const cleanRecord = buildAllowlistedRecord(cleaned, null, "");
-        await redis.set(key, cleanRecord);
-        const stored = await redis.get(key);
+        await saveUserProfile(auth.session.sub, cleanRecord);
+        const stored = await getUserProfile(auth.session.sub);
         return NextResponse.json(
           formatReadResponse(stored, {
             legacy_detected: false,
@@ -180,7 +175,7 @@ export async function DELETE(request) {
           })
         );
       }
-      await redis.del(key);
+      await saveUserProfile(auth.session.sub, {});
       return NextResponse.json(
         formatReadResponse(null, {
           legacy_detected: false,
@@ -190,7 +185,7 @@ export async function DELETE(request) {
       );
     }
 
-    await redis.del(key);
+    await saveUserProfile(auth.session.sub, {});
     return NextResponse.json(
       formatReadResponse(null, {
         legacy_detected: false,

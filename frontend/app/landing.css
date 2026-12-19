@@ -1,0 +1,185 @@
+/* LeadMail Landing Page — Dedicated Premium SaaS Styles & Animations */
+
+.lp-root {
+  --lp-blue: #2563eb;
+  --lp-blue-dark: #1d4ed8;
+  --lp-blue-soft: #eff6ff;
+  --lp-navy: #0f172a;
+  --lp-slate: #475569;
+  --lp-muted: #64748b;
+  --lp-bg: #ffffff;
+  --lp-bg-alt: #f8fafc;
+  --lp-border: #e2e8f0;
+  font-family: var(--font-inter, "Inter", system-ui, sans-serif);
+  color: var(--lp-navy);
+  background: var(--lp-bg);
+  overflow-x: hidden;
+}
+
+.lp-display {
+  font-family: var(--font-manrope, "Manrope", system-ui, sans-serif);
+}
+
+/* Scroll reveal animations */
+.lp-reveal {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lp-reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@keyframes lpFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes lpFloatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(6px);
+  }
+}
+
+@keyframes lpPulseDot {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.4);
+    opacity: 0.55;
+  }
+}
+
+@keyframes lpFadeSwap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lp-float-1 {
+  animation: lpFloat 4.5s ease-in-out infinite;
+}
+
+.lp-float-2 {
+  animation: lpFloatSlow 5.2s ease-in-out infinite;
+}
+
+.lp-pulse-dot {
+  animation: lpPulseDot 2s ease-in-out infinite;
+}
+
+.lp-fade-swap {
+  animation: lpFadeSwap 0.35s ease-out;
+}
+
+/* Hero subtle grid backdrop */
+.lp-hero-bg {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(at 78% 18%, rgba(37, 99, 235, 0.08) 0px, transparent 52%),
+    radial-gradient(at 15% 85%, rgba(37, 99, 235, 0.05) 0px, transparent 45%),
+    linear-gradient(to right, rgba(226, 232, 240, 0.35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(226, 232, 240, 0.35) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+}
+
+/* Sticky glass navbar */
+.lp-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--lp-border);
+}
+
+/* Card hover lift */
+.lp-card {
+  background: #ffffff;
+  border: 1px solid var(--lp-border);
+  border-radius: 16px;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.25s ease;
+}
+
+.lp-card:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 14px 30px -12px rgba(15, 23, 42, 0.1);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+/* Primary & Secondary Buttons */
+.lp-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--lp-blue);
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 12px;
+  border: 1px solid var(--lp-blue);
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
+  box-shadow: 0 6px 16px -4px rgba(37, 99, 235, 0.35);
+}
+
+.lp-btn-primary:hover {
+  background: var(--lp-blue-dark);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px -6px rgba(37, 99, 235, 0.45);
+}
+
+.lp-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #ffffff;
+  color: var(--lp-navy);
+  font-weight: 600;
+  border-radius: 12px;
+  border: 1px solid var(--lp-border);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.15s ease;
+}
+
+.lp-btn-secondary:hover {
+  background: var(--lp-bg-alt);
+  border-color: #cbd5e1;
+  transform: translateY(-1px);
+}
+
+/* Step pill */
+.lp-step-item {
+  border: 1px solid var(--lp-border);
+  border-radius: 14px;
+  background: #ffffff;
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.lp-step-item.active {
+  border-color: var(--lp-blue);
+  background: #f8fbff;
+  box-shadow: 0 8px 20px -10px rgba(37, 99, 235, 0.25);
+}

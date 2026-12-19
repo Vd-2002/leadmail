@@ -42,9 +42,16 @@ export async function GET(request) {
       oauthCookieValue,
     });
 
-    const targetTab = encodeURIComponent(result.returnTab || "settings");
+    const targetTab = encodeURIComponent(
+      result.onboardingCompleted ? (result.returnTab || "workspace") : "onboarding"
+    );
+    const extraQuery = result.gmailWarning
+      ? `&gmail_error=${encodeURIComponent(result.gmailWarning)}`
+      : result.isNewUser
+        ? "&welcome=1"
+        : "&auth=success";
     const res = NextResponse.redirect(
-      `${baseUrl}/?tab=${targetTab}&gmail=connected`,
+      `${baseUrl}/?tab=${targetTab}${extraQuery}`,
       { status: 302 }
     );
     res.cookies.delete(OAUTH_COOKIE_NAME);

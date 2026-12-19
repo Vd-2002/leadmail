@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getUserBySub } from "../../../../lib/db";
 import { getGmailConnectionSummary } from "../../../../lib/oauth";
 import { getSession } from "../../../../lib/session";
 
@@ -22,13 +23,20 @@ export async function GET(request) {
       });
     }
 
-    const gmail = await getGmailConnectionSummary(session.sub);
+    const [gmail, dbUser] = await Promise.all([
+      getGmailConnectionSummary(session.sub),
+      getUserBySub(session.sub),
+    ]);
     return NextResponse.json({
       authenticated: true,
       user: {
         sub: session.sub,
         email: session.email,
-        name: session.name,
+        name: dbUser?.name || session.name,
+        avatarUrl: dbUser?.avatarUrl || "",
+        onboardingCompleted: Boolean(dbUser?.onboardingCompleted),
+        createdAt: dbUser?.createdAt || null,
+        lastLoginAt: dbUser?.lastLoginAt || null,
       },
       csrfToken: session.csrfToken,
       gmail,

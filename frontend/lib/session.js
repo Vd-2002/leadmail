@@ -6,7 +6,11 @@ import {
   signSessionCookie,
   verifySessionCookie,
 } from "./crypto.js";
-import { getRedis, keys } from "./redis.js";
+import {
+  createSessionRecord,
+  deleteSessionRecord,
+  getSessionRecord,
+} from "./db.js";
 
 export const SESSION_COOKIE_NAME = "leadmail_session";
 export const OAUTH_COOKIE_NAME = "leadmail_oauth_state";
@@ -37,12 +41,14 @@ export async function createUserSession({ sub, email, name }) {
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_SECONDS * 1000;
 
-  const redis = getRedis();
-  await redis.set(
-    keys.session(sid),
-    { sub, email, name: name || "", createdAt: now, expiresAt },
-    { ex: SESSION_TTL_SECONDS }
-  );
+  await createSessionRecord({
+    sid,
+    sub,
+    email,
+    name: name || "",
+    createdAt: now,
+    expiresAt,
+  });
 
   const cookieValue = signSessionCookie({ sid, sub, exp: expiresAt });
   const csrfToken = deriveCsrfToken(sid);
@@ -56,11 +62,10 @@ export async function getSession(request) {
   const parsed = verifySessionCookie(rawCookie);
   if (!parsed) return null;
 
-  const redis = getRedis();
-  const stored = await redis.get(keys.session(parsed.sid));
+  const stored = await getSessionRecord(parsed.sid);
   if (!stored || stored.sub !== parsed.sub) return null;
   if (stored.expiresAt && Date.now() > Number(stored.expiresAt)) {
-    await redis.del(keys.session(parsed.sid));
+    await deleteSessionRecord(parsed.sid);
     return null;
   }
 
@@ -76,8 +81,7 @@ export async function getSession(request) {
 
 export async function destroySession(sid) {
   if (!sid) return;
-  const redis = getRedis();
-  await redis.del(keys.session(sid));
+  await deleteSessionRecord(sid);
 }
 
 export function validateSameOrigin(request) {

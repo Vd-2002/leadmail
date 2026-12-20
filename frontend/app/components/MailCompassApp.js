@@ -146,13 +146,6 @@ export default function MailCompassApp({
   }, [initialTab]);
 
   useEffect(() => {
-    if (authenticated && activeTab === "leads" && !companiesLoadedRef.current) {
-      companiesLoadedRef.current = true;
-      loadCompanies(true);
-    }
-  }, [authenticated, activeTab, loadCompanies]);
-
-  useEffect(() => {
     setActiveConversationId(
       initialConversationId ? Number(initialConversationId) : null
     );
@@ -221,6 +214,13 @@ export default function MailCompassApp({
       return first ? first.id : null;
     });
   }, []);
+
+  useEffect(() => {
+    if (authenticated && activeTab === "leads" && !companiesLoadedRef.current) {
+      companiesLoadedRef.current = true;
+      loadCompanies(true);
+    }
+  }, [authenticated, activeTab, loadCompanies]);
 
   const refreshAccountState = useCallback(async () => {
     try {

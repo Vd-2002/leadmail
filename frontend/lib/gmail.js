@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { sha256Hex } from "./crypto.js";
+import { getUserBySub, getUserProfile } from "./db.js";
 import {
   buildMimeBase64Url,
   parseAddressList,
@@ -249,9 +250,11 @@ export async function sendSingleEmail({
 
   const renderedSubject = substituteVariables(subject || "", variables);
   const renderedBody = substituteVariables(body || "", variables);
+  // Send clean text/plain for 1-to-1 outreach unless explicit htmlBody is passed.
+  // Synthetic HTML wrappers increase Gmail Promotions-tab classification.
   const renderedHtml = htmlBody
     ? substituteVariables(htmlBody, variables)
-    : textToBasicHtml(renderedBody);
+    : "";
 
   const redis = getRedis();
   const dedupeHash = sha256Hex(
@@ -268,8 +271,12 @@ export async function sendSingleEmail({
     );
   }
 
-  const settings = (await redis.get(keys.settings(sub))) || {};
-  const fromName = settings.full_name || "";
+  // Read sender display name from MySQL (NOT stale Redis settings).
+  const [profile, dbUser] = await Promise.all([
+    getUserProfile(sub).catch(() => null),
+    getUserBySub(sub).catch(() => null),
+  ]);
+  const fromName = String(profile?.full_name || dbUser?.name || "").trim();
 
   let { accessToken, email: connectedEmail } = await getValidAccessToken(sub);
 

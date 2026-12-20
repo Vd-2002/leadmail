@@ -35,7 +35,7 @@ export default function ComposerPanel({
   const [cc, setCc] = useState("");
   const [bcc, setBcc] = useState("");
   const [replyTo, setReplyTo] = useState("");
-  const [includeUnsubscribe, setIncludeUnsubscribe] = useState(true);
+  const [includeUnsubscribe, setIncludeUnsubscribe] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [attErr, setAttErr] = useState("");
 
@@ -492,7 +492,7 @@ export default function ComposerPanel({
                     checked={includeUnsubscribe}
                     onChange={(e) => setIncludeUnsubscribe(e.target.checked)}
                   />
-                  Include one-click unsubscribe footer &amp; List-Unsubscribe header
+                  Include one-click unsubscribe footer &amp; List-Unsubscribe header (may route to Promotions tab)
                 </label>
               </div>
             )}

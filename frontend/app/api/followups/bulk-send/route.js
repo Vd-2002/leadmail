@@ -104,7 +104,7 @@ export async function POST(request) {
           threadId: conv.gmail_thread_id || "",
           inReplyTo: conv.last_rfc_message_id || "",
           references: conv.last_references || conv.last_rfc_message_id || "",
-          includeUnsubscribe: true,
+          includeUnsubscribe: Boolean(body?.includeUnsubscribe),
           appOrigin: resolveAppOrigin(request),
           idempotencyKey: `followup:${convId}:${conv.followup_count + 1}`,
         });

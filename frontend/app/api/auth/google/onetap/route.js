@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { OAuth2Client } from "google-auth-library";
 import { upsertUser } from "../../../../../lib/db";
 import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from "../../../../../lib/rate-limit";
+import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
   cookieOptions,
@@ -12,6 +17,18 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request) {
   try {
+    const ip = getClientIp(request);
+    const rl = await checkRateLimit(`onetap:ip:${ip}`, {
+      limit: 20,
+      windowSeconds: 900,
+    });
+    if (!rl.allowed) {
+      return rateLimitResponse(
+        "Too many sign-in attempts. Please try again later.",
+        rl.retryAfter
+      );
+    }
+
     const body = await request.json().catch(() => ({}));
     const credential = String(body?.credential || "").trim();
     if (!credential) {

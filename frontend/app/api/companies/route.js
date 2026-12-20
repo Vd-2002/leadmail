@@ -4,6 +4,7 @@ import {
   importCompaniesBatch,
   listCompanies,
 } from "../../../lib/db";
+import { logPerf, startTimer, withServerTiming } from "../../../lib/perf";
 import { requireAuth } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
@@ -11,23 +12,31 @@ export const dynamic = "force-dynamic";
 const MAX_IMPORT_ROWS = 5000;
 
 export async function GET(request) {
+  const totalTimer = startTimer();
   try {
     const auth = await requireAuth(request);
     if (auth.error) return auth.error;
 
     const search = request.nextUrl.searchParams.get("search") || "";
     const filter = request.nextUrl.searchParams.get("filter") || "all";
+    const dbTimer = startTimer();
     const companies = await listCompanies(auth.session.sub, { search, filter });
+    const dbMs = dbTimer();
+    const totalMs = totalTimer();
+    logPerf("api/companies:GET", { dbMs, totalMs, count: companies.length });
 
-    return NextResponse.json({
-      companies,
-      total: companies.length,
-      withEmail: companies.filter((c) => Boolean(c.email)).length,
-      drafted: companies.filter(
-        (c) => c.status === "drafted" || Boolean(c.generated_email)
-      ).length,
-      sent: companies.filter((c) => c.status === "sent").length,
-    });
+    return withServerTiming(
+      NextResponse.json({
+        companies,
+        total: companies.length,
+        withEmail: companies.filter((c) => Boolean(c.email)).length,
+        drafted: companies.filter(
+          (c) => c.status === "drafted" || Boolean(c.generated_email)
+        ).length,
+        sent: companies.filter((c) => c.status === "sent").length,
+      }),
+      { db: dbMs, total: totalMs }
+    );
   } catch (err) {
     return NextResponse.json(
       { detail: err.message || "Failed to load companies." },

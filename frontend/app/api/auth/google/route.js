@@ -1,11 +1,28 @@
 import { NextResponse } from "next/server";
 import { startGoogleOAuth } from "../../../../lib/oauth";
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from "../../../../lib/rate-limit";
 import { OAUTH_COOKIE_NAME, cookieOptions } from "../../../../lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request) {
   try {
+    const ip = getClientIp(request);
+    const rl = await checkRateLimit(`oauth_start:ip:${ip}`, {
+      limit: 30,
+      windowSeconds: 900,
+    });
+    if (!rl.allowed) {
+      return rateLimitResponse(
+        "Too many Google sign-in attempts. Please wait a few minutes and try again.",
+        rl.retryAfter
+      );
+    }
+
     const mode = request.nextUrl.searchParams.get("mode") || "redirect";
     const returnTab = request.nextUrl.searchParams.get("tab") || "workspace";
     const intent = request.nextUrl.searchParams.get("intent") === "gmail" ? "gmail" : "login";

@@ -393,20 +393,22 @@ export async function listConversations(
   const offset = (safePage - 1) * safeLimit;
   const whereSql = conditions.join(" AND ");
 
-  const [countRows] = await db.query(
-    `SELECT COUNT(*) AS total FROM email_conversations c WHERE ${whereSql}`,
-    params
-  );
-  const total = Number(countRows[0]?.total || 0);
-
-  const [rows] = await db.query(
-    `SELECT c.*
-     FROM email_conversations c
-     WHERE ${whereSql}
-     ORDER BY ${orderCol} ${orderDir}
-     LIMIT ? OFFSET ?`,
-    [...params, safeLimit, offset]
-  );
+  const [countResult, dataResult] = await Promise.all([
+    db.query(`SELECT COUNT(*) AS total FROM email_conversations c WHERE ${whereSql}`, params),
+    db.query(
+      `SELECT c.id, c.user_id, c.gmail_thread_id, c.recipient_email, c.recipient_name,
+              c.company_name, c.company_website, c.subject, c.conversation_status,
+              c.followup_count, c.next_followup_at, c.last_message_at, c.last_sent_at,
+              c.last_received_at, c.last_reply_preview, c.unread_count, c.created_at, c.updated_at
+       FROM email_conversations c
+       WHERE ${whereSql}
+       ORDER BY ${orderCol} ${orderDir}
+       LIMIT ? OFFSET ?`,
+      [...params, safeLimit, offset]
+    ),
+  ]);
+  const total = Number(countResult[0][0]?.total || 0);
+  const rows = dataResult[0];
 
   return {
     conversations: rows.map(mapConversation),
@@ -422,18 +424,21 @@ export async function getConversationWithMessages(userId, conversationId) {
   if (!userId || !Number.isFinite(numId) || numId <= 0) return null;
   const db = requireDb(await getPool());
 
-  const [convRows] = await db.query(
-    "SELECT * FROM email_conversations WHERE id = ? AND user_id = ? LIMIT 1",
-    [numId, userId]
-  );
+  const [convResult, msgResult] = await Promise.all([
+    db.query("SELECT * FROM email_conversations WHERE id = ? AND user_id = ? LIMIT 1", [
+      numId,
+      userId,
+    ]),
+    db.query(
+      `SELECT * FROM email_messages
+       WHERE conversation_id = ? AND user_id = ?
+       ORDER BY COALESCE(sent_at, received_at, created_at) ASC, id ASC`,
+      [numId, userId]
+    ),
+  ]);
+  const convRows = convResult[0];
   if (!convRows.length) return null;
-
-  const [msgRows] = await db.query(
-    `SELECT * FROM email_messages
-     WHERE conversation_id = ? AND user_id = ?
-     ORDER BY COALESCE(sent_at, received_at, created_at) ASC, id ASC`,
-    [numId, userId]
-  );
+  const msgRows = msgResult[0];
 
   return {
     conversation: mapConversation(convRows[0]),
@@ -512,52 +517,59 @@ export async function deleteConversation(userId, conversationId) {
 
 export async function getDashboardStats(userId) {
   const db = requireDb(await getPool());
-  const [companyRows] = await db.query(
-    "SELECT COUNT(*) AS cnt FROM companies WHERE user_id = ? AND expires_at > UTC_TIMESTAMP()",
-    [userId]
-  );
-  const [sentMsgRows] = await db.query(
-    "SELECT COUNT(*) AS cnt FROM email_messages WHERE user_id = ? AND direction = 'outgoing'",
-    [userId]
-  );
-  const [followupSentRows] = await db.query(
-    "SELECT COUNT(*) AS cnt FROM email_messages WHERE user_id = ? AND direction = 'outgoing' AND message_type = 'followup'",
-    [userId]
-  );
-  const [convStats] = await db.query(
-    `SELECT
-       SUM(CASE WHEN conversation_status = 'replied' OR last_received_at IS NOT NULL THEN 1 ELSE 0 END) AS replied,
-       COALESCE(SUM(unread_count), 0) AS unread_replies,
-       SUM(CASE WHEN conversation_status = 'awaiting_reply' THEN 1 ELSE 0 END) AS awaiting_reply,
-       SUM(CASE WHEN conversation_status IN ('awaiting_reply','followup_due','followup_sent')
-                 AND next_followup_at IS NOT NULL AND next_followup_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END) AS followups_due,
-       SUM(CASE WHEN conversation_status = 'closed' THEN 1 ELSE 0 END) AS closed
-     FROM email_conversations
-     WHERE user_id = ?`,
-    [userId]
-  );
+  const [
+    [companyRows],
+    [msgStatsRows],
+    [convStats],
+    [activityRows],
+  ] = await Promise.all([
+    db.query(
+      "SELECT COUNT(*) AS cnt FROM companies WHERE user_id = ? AND expires_at > UTC_TIMESTAMP()",
+      [userId]
+    ),
+    db.query(
+      `SELECT
+         COUNT(*) AS total_sent,
+         SUM(CASE WHEN message_type = 'followup' THEN 1 ELSE 0 END) AS followups_sent
+       FROM email_messages
+       WHERE user_id = ? AND direction = 'outgoing'`,
+      [userId]
+    ),
+    db.query(
+      `SELECT
+         SUM(CASE WHEN conversation_status = 'replied' OR last_received_at IS NOT NULL THEN 1 ELSE 0 END) AS replied,
+         COALESCE(SUM(unread_count), 0) AS unread_replies,
+         SUM(CASE WHEN conversation_status = 'awaiting_reply' THEN 1 ELSE 0 END) AS awaiting_reply,
+         SUM(CASE WHEN conversation_status IN ('awaiting_reply','followup_due','followup_sent')
+                   AND next_followup_at IS NOT NULL AND next_followup_at <= UTC_TIMESTAMP() THEN 1 ELSE 0 END) AS followups_due,
+         SUM(CASE WHEN conversation_status = 'closed' THEN 1 ELSE 0 END) AS closed
+       FROM email_conversations
+       WHERE user_id = ?`,
+      [userId]
+    ),
+    db.query(
+      `SELECT m.id, m.conversation_id, m.direction, m.message_type, m.subject,
+              m.sender_email, m.recipient_email, m.created_at,
+              c.company_name, c.conversation_status
+       FROM email_messages m
+       JOIN email_conversations c ON c.id = m.conversation_id
+       WHERE m.user_id = ?
+       ORDER BY m.id DESC
+       LIMIT 12`,
+      [userId]
+    ),
+  ]);
 
-  const [activityRows] = await db.query(
-    `SELECT m.id, m.conversation_id, m.direction, m.message_type, m.subject,
-            m.sender_email, m.recipient_email, m.created_at,
-            c.company_name, c.conversation_status
-     FROM email_messages m
-     JOIN email_conversations c ON c.id = m.conversation_id
-     WHERE m.user_id = ?
-     ORDER BY m.id DESC
-     LIMIT 12`,
-    [userId]
-  );
-
+  const ms = msgStatsRows[0] || {};
   const cs = convStats[0] || {};
   return {
     importedCompanies: Number(companyRows[0]?.cnt || 0),
-    totalEmailsSent: Number(sentMsgRows[0]?.cnt || 0),
+    totalEmailsSent: Number(ms.total_sent || 0),
     repliesReceived: Number(cs.replied || 0),
     unreadReplies: Number(cs.unread_replies || 0),
     awaitingReply: Number(cs.awaiting_reply || 0),
     followupsDue: Number(cs.followups_due || 0),
-    followupsSent: Number(followupSentRows[0]?.cnt || 0),
+    followupsSent: Number(ms.followups_sent || 0),
     closedConversations: Number(cs.closed || 0),
     recentActivity: activityRows.map((r) => ({
       id: Number(r.id),
@@ -582,26 +594,32 @@ export async function getDashboardStats(userId) {
 
 export async function getEligibleFollowups(userId, { includeNotDue = false } = {}) {
   const db = requireDb(await getPool());
-  const settings = await getFollowupSettings(userId);
   const dueClause = includeNotDue
     ? ""
     : "AND c.next_followup_at IS NOT NULL AND c.next_followup_at <= UTC_TIMESTAMP()";
 
-  const [rows] = await db.query(
-    `SELECT c.*
-     FROM email_conversations c
-     WHERE c.user_id = ?
-       AND c.conversation_status IN ('awaiting_reply', 'followup_due', 'followup_sent')
-       AND c.last_received_at IS NULL
-       AND c.followup_count < ?
-       ${dueClause}
-     ORDER BY COALESCE(c.next_followup_at, c.last_sent_at) ASC`,
-    [userId, settings.max_followups]
-  );
+  const [settings, [rows]] = await Promise.all([
+    getFollowupSettings(userId),
+    db.query(
+      `SELECT c.id, c.user_id, c.gmail_thread_id, c.recipient_email, c.recipient_name,
+              c.company_name, c.company_website, c.subject, c.conversation_status,
+              c.followup_count, c.next_followup_at, c.last_message_at, c.last_sent_at,
+              c.last_received_at, c.last_reply_preview, c.unread_count, c.created_at, c.updated_at
+       FROM email_conversations c
+       WHERE c.user_id = ?
+         AND c.conversation_status IN ('awaiting_reply', 'followup_due', 'followup_sent')
+         AND c.last_received_at IS NULL
+         ${dueClause}
+       ORDER BY COALESCE(c.next_followup_at, c.last_sent_at) ASC`,
+      [userId]
+    ),
+  ]);
 
   return {
     settings,
-    conversations: rows.map(mapConversation),
+    conversations: rows
+      .filter((r) => Number(r.followup_count || 0) < settings.max_followups)
+      .map(mapConversation),
   };
 }
 

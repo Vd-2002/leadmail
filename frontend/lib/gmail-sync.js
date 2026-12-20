@@ -105,54 +105,60 @@ export async function syncGmailReplies(userId, { maxThreads = 50 } = {}) {
   let newReplies = 0;
   let autoRepliesIgnored = 0;
   let syncedThreads = 0;
+  let rateLimited = false;
+  let scopeError = null;
+  let authError = null;
 
-  for (const conv of threads) {
+  async function processThread(conv) {
+    if (rateLimited || scopeError || authError) return;
     const url = `${GMAIL_THREADS_BASE}/${encodeURIComponent(conv.gmail_thread_id)}?format=full`;
-    let res = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const fetchWithTimeout = (tok) =>
+      fetch(url, {
+        headers: { Authorization: `Bearer ${tok}` },
+        signal: AbortSignal.timeout(10000),
+      });
+
+    let res;
+    try {
+      res = await fetchWithTimeout(accessToken);
+    } catch {
+      return;
+    }
 
     if (res.status === 401) {
       const refreshed = await getValidAccessToken(userId, { forceRefresh: true });
       accessToken = refreshed.accessToken;
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
+      res = await fetchWithTimeout(accessToken);
     }
 
     if (res.status === 403) {
       const errBody = await res.json().catch(() => ({}));
       const msg = String(errBody?.error?.message || "").toLowerCase();
       if (msg.includes("insufficient") || msg.includes("scope")) {
-        throw Object.assign(
+        scopeError = Object.assign(
           new Error(
             "Gmail read permission is required to sync replies. Please click Reconnect Gmail in Settings to grant reply access."
           ),
           { status: 403, code: "insufficient_scope", needsScopeUpgrade: true }
         );
       }
-      continue;
+      return;
     }
 
-    if (res.status === 404) {
-      // Thread deleted in Gmail; skip gracefully
-      continue;
-    }
-
+    if (res.status === 404) return;
     if (res.status === 429) {
-      // Stop cleanly on rate limit and return partial progress
-      break;
+      rateLimited = true;
+      return;
     }
-
     if (!res.ok) {
       if (res.status === 401) {
         await markConnectionStatus(userId, "revoked", "Gmail rejected access token during sync.");
-        throw Object.assign(
+        authError = Object.assign(
           new Error("Gmail authorization expired or was revoked. Please reconnect Gmail."),
           { status: 401, code: "gmail_revoked" }
         );
       }
-      continue;
+      return;
     }
 
     const data = await res.json().catch(() => ({}));
@@ -205,6 +211,16 @@ export async function syncGmailReplies(userId, { maxThreads = 50 } = {}) {
       }
     }
   }
+
+  // Controlled concurrency of 5 threads per batch to stay well under Gmail quotas
+  const CONCURRENCY = 5;
+  for (let i = 0; i < threads.length; i += CONCURRENCY) {
+    if (rateLimited || scopeError || authError) break;
+    await Promise.all(threads.slice(i, i + CONCURRENCY).map(processThread));
+  }
+
+  if (scopeError) throw scopeError;
+  if (authError) throw authError;
 
   await updateLastSyncTimestamp(userId);
   return {

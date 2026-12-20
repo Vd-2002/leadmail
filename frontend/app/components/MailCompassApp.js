@@ -146,6 +146,13 @@ export default function MailCompassApp({
   }, [initialTab]);
 
   useEffect(() => {
+    if (authenticated && activeTab === "leads" && !companiesLoadedRef.current) {
+      companiesLoadedRef.current = true;
+      loadCompanies(true);
+    }
+  }, [authenticated, activeTab, loadCompanies]);
+
+  useEffect(() => {
     setActiveConversationId(
       initialConversationId ? Number(initialConversationId) : null
     );
@@ -227,10 +234,12 @@ export default function MailCompassApp({
       if (ses.gmail) setGmailStatus(ses.gmail);
 
       if (ses.authenticated) {
-        const [connRes, setRes, statusRes] = await Promise.all([
+        // Run all independent bootstrap calls in parallel instead of sequentially
+        const [connRes, setRes, statusRes, unreadRes] = await Promise.all([
           fetch("/api/email/connection", { credentials: "include" }),
           fetch("/api/settings", { credentials: "include" }),
           fetch("/api/email/status", { credentials: "include" }),
+          fetch("/api/gmail/sync", { credentials: "include" }),
         ]);
 
         if (connRes.ok) {
@@ -254,10 +263,13 @@ export default function MailCompassApp({
           if (st.usage) setUsage(st.usage);
           if (Array.isArray(st.suppressed)) setSuppressed(st.suppressed);
         }
+        if (unreadRes.ok) {
+          const u = await unreadRes.json();
+          setUnreadCount(Number(u.unreadCount || 0));
+        }
 
-        await refreshUnreadCount();
-
-        if (!companiesLoadedRef.current) {
+        // Only load companies when on the /leads route (avoids wasting DB queries on /dashboard, /inbox, /sent, /follow-ups, /settings)
+        if (!companiesLoadedRef.current && initialTab === "leads") {
           companiesLoadedRef.current = true;
           await loadCompanies(true);
         }

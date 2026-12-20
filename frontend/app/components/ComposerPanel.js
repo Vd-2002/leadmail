@@ -265,11 +265,11 @@ export default function ComposerPanel({
                   </span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  {mail.research?.site_url && (
+                  {mail.research?.site_url && /^https?:\/\//i.test(mail.research.site_url) && (
                     <a
                       href={mail.research.site_url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 500 }}
                     >
                       website{mail.research.site_source ? ` (${mail.research.site_source})` : ""}

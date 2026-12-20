@@ -4,14 +4,14 @@ import path from "path";
 import mysql from "mysql2/promise";
 import { getOverrideRedis, keys } from "./redis.js";
 
-let pool = null;
 let mysqlRetryAfter = 0;
 let schemaEnsured = false;
 let ensureSchemaPromise = null;
 
-const MYSQL_CONNECT_TIMEOUT_MS = 20000;
+const MYSQL_CONNECT_TIMEOUT_MS = 15000;
 const MYSQL_RETRY_COOLDOWN_MS = 15000;
 const LOCAL_STORE_PATH = path.join(process.cwd(), ".data", "mailcompass-local.json");
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
 function getMysqlConfig() {
   const host = (process.env.MYSQL_HOST || process.env.DB_HOST || "").trim();
@@ -32,6 +32,12 @@ function hasMysqlConfig() {
 }
 
 function readLocalStore() {
+  if (IS_SERVERLESS) {
+    throw Object.assign(
+      new Error("MySQL database is not configured or unreachable. Set MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER, and MYSQL_PASSWORD."),
+      { status: 503 }
+    );
+  }
   try {
     if (!fs.existsSync(LOCAL_STORE_PATH)) {
       return {
@@ -66,6 +72,12 @@ function readLocalStore() {
 }
 
 function writeLocalStore(data) {
+  if (IS_SERVERLESS) {
+    throw Object.assign(
+      new Error("MySQL database is not configured or unreachable on serverless hosting."),
+      { status: 503 }
+    );
+  }
   const dir = path.dirname(LOCAL_STORE_PATH);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(LOCAL_STORE_PATH, JSON.stringify(data, null, 2), "utf8");
@@ -73,16 +85,18 @@ function writeLocalStore(data) {
 
 export async function getPool() {
   if (!hasMysqlConfig() || Date.now() < mysqlRetryAfter) return null;
-  if (!pool) {
+  if (!globalThis.__mailcompassMysqlPool) {
     const cfg = getMysqlConfig();
-    pool = mysql.createPool({
+    globalThis.__mailcompassMysqlPool = mysql.createPool({
       host: cfg.host,
       port: cfg.port,
       user: cfg.user,
       password: cfg.password,
       database: cfg.database,
       waitForConnections: true,
-      connectionLimit: 5,
+      connectionLimit: 8,
+      maxIdle: 6,
+      idleTimeout: 60000,
       connectTimeout: MYSQL_CONNECT_TIMEOUT_MS,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
@@ -90,9 +104,13 @@ export async function getPool() {
       ...(cfg.useSsl ? { ssl: { rejectUnauthorized: cfg.rejectUnauthorized } } : {}),
     });
   }
-  if (!schemaEnsured) {
+  const dbPool = globalThis.__mailcompassMysqlPool;
+
+  // Skip expensive sequential DDL checks on every cold start once schema is migrated.
+  // Set MYSQL_AUTO_ENSURE_SCHEMA=true only for fresh unmigrated databases.
+  if (process.env.MYSQL_AUTO_ENSURE_SCHEMA === "true" && !schemaEnsured) {
     if (!ensureSchemaPromise) {
-      ensureSchemaPromise = ensureCoreTables(pool)
+      ensureSchemaPromise = ensureCoreTables(dbPool)
         .then(() => {
           schemaEnsured = true;
           mysqlRetryAfter = 0;
@@ -110,7 +128,7 @@ export async function getPool() {
     await ensureSchemaPromise;
     if (!schemaEnsured) return null;
   }
-  return pool;
+  return dbPool;
 }
 
 export async function isMysqlConnected() {

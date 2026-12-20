@@ -39,6 +39,7 @@ export default function SentInboxView({
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [sortDir, setSortDir] = useState("desc");
@@ -47,6 +48,11 @@ export default function SentInboxView({
   const [total, setTotal] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const authHeaders = (extra = {}) => ({
     ...extra,
@@ -59,7 +65,7 @@ export default function SentInboxView({
       const qs = new URLSearchParams({
         view: mode,
         status,
-        search,
+        search: debouncedSearch,
         unread: unreadOnly ? "1" : "0",
         sortBy: mode === "inbox" ? "last_received_at" : "last_sent_at",
         sortDir,
@@ -80,7 +86,7 @@ export default function SentInboxView({
     } finally {
       setLoading(false);
     }
-  }, [mode, status, search, unreadOnly, sortDir, page, onUnreadChange]);
+  }, [mode, status, debouncedSearch, unreadOnly, sortDir, page, onUnreadChange]);
 
   useEffect(() => {
     loadList();

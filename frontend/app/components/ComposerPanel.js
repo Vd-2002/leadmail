@@ -10,7 +10,7 @@ import {
   SpinnerIcon,
   TableIcon,
 } from "./Icons";
-import { countWords, formatFullEmail } from "./helpers";
+import { countWords, formatFullEmail, formatTimeRemaining } from "./helpers";
 
 export default function ComposerPanel({
   lead,
@@ -24,6 +24,7 @@ export default function ComposerPanel({
   onGenerate,
   onPatch,
   onSend,
+  onDelete,
   onCopySuccess,
 }) {
   const [viewMode, setViewMode] = useState("edit");
@@ -131,6 +132,14 @@ export default function ComposerPanel({
                 <span>{lead.address}</span>
               </>
             )}
+            {lead.expires_at && (
+              <>
+                <span>·</span>
+                <span style={{ color: "var(--ink-muted)" }}>
+                  {formatTimeRemaining(lead.expires_at)}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -142,6 +151,15 @@ export default function ComposerPanel({
               onClick={onBackToList}
             >
               ← Leads
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={() => onDelete(lead)}
+            >
+              Delete
             </button>
           )}
           {rawEntries.length > 0 && (

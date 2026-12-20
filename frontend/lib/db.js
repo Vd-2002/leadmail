@@ -11,14 +11,24 @@ let ensureSchemaPromise = null;
 
 const MYSQL_CONNECT_TIMEOUT_MS = 20000;
 const MYSQL_RETRY_COOLDOWN_MS = 15000;
-const LOCAL_STORE_PATH = path.join(process.cwd(), ".data", "leadmail-local.json");
+const LOCAL_STORE_PATH = path.join(process.cwd(), ".data", "mailcompass-local.json");
+
+function getMysqlConfig() {
+  const host = (process.env.MYSQL_HOST || process.env.DB_HOST || "").trim();
+  const port = Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306);
+  const user = (process.env.MYSQL_USER || process.env.DB_USER || "").trim();
+  const password = process.env.MYSQL_PASSWORD ?? process.env.DB_PASSWORD ?? "";
+  const database = (process.env.MYSQL_DATABASE || process.env.DB_NAME || "").trim();
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const sslEnv = String(process.env.MYSQL_SSL || process.env.DB_SSL || "").trim().toLowerCase();
+  const useSsl = sslEnv === "false" ? false : sslEnv === "true" ? true : !isLocal;
+  const rejectUnauthorized = sslEnv === "strict";
+  return { host, port, user, password, database, useSsl, rejectUnauthorized };
+}
 
 function hasMysqlConfig() {
-  return Boolean(
-    (process.env.MYSQL_HOST || "").trim() &&
-      (process.env.MYSQL_USER || "").trim() &&
-      (process.env.MYSQL_DATABASE || "").trim()
-  );
+  const cfg = getMysqlConfig();
+  return Boolean(cfg.host && cfg.user && cfg.database);
 }
 
 function readLocalStore() {
@@ -30,6 +40,7 @@ function readLocalStore() {
         oauthStates: {},
         gmailConnections: {},
         profiles: {},
+        companies: [],
       };
     }
     const raw = fs.readFileSync(LOCAL_STORE_PATH, "utf8");
@@ -40,6 +51,7 @@ function readLocalStore() {
       oauthStates: parsed.oauthStates || {},
       gmailConnections: parsed.gmailConnections || {},
       profiles: parsed.profiles || {},
+      companies: Array.isArray(parsed.companies) ? parsed.companies : [],
     };
   } catch {
     return {
@@ -48,6 +60,7 @@ function readLocalStore() {
       oauthStates: {},
       gmailConnections: {},
       profiles: {},
+      companies: [],
     };
   }
 }
@@ -58,20 +71,23 @@ function writeLocalStore(data) {
   fs.writeFileSync(LOCAL_STORE_PATH, JSON.stringify(data, null, 2), "utf8");
 }
 
-async function getPool() {
+export async function getPool() {
   if (!hasMysqlConfig() || Date.now() < mysqlRetryAfter) return null;
   if (!pool) {
+    const cfg = getMysqlConfig();
     pool = mysql.createPool({
-      host: process.env.MYSQL_HOST.trim(),
-      port: Number(process.env.MYSQL_PORT || 3306),
-      user: process.env.MYSQL_USER.trim(),
-      password: process.env.MYSQL_PASSWORD || "",
-      database: process.env.MYSQL_DATABASE.trim(),
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
+      database: cfg.database,
       waitForConnections: true,
       connectionLimit: 5,
       connectTimeout: MYSQL_CONNECT_TIMEOUT_MS,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
+      timezone: "Z",
+      ...(cfg.useSsl ? { ssl: { rejectUnauthorized: cfg.rejectUnauthorized } } : {}),
     });
   }
   if (!schemaEnsured) {
@@ -84,7 +100,7 @@ async function getPool() {
         .catch((err) => {
           mysqlRetryAfter = Date.now() + MYSQL_RETRY_COOLDOWN_MS;
           console.warn(
-            `[LeadMail DB] MySQL unreachable (${err.code || err.message}); using local fallback store temporarily and retrying in ${MYSQL_RETRY_COOLDOWN_MS / 1000}s`
+            `[MailCompass DB] MySQL unreachable (${err.code || err.message}); retrying in ${MYSQL_RETRY_COOLDOWN_MS / 1000}s`
           );
         })
         .finally(() => {
@@ -95,6 +111,11 @@ async function getPool() {
     if (!schemaEnsured) return null;
   }
   return pool;
+}
+
+export async function isMysqlConnected() {
+  const db = await getPool();
+  return Boolean(db);
 }
 
 async function ensureCoreTables(dbPool) {
@@ -169,16 +190,28 @@ async function ensureCoreTables(dbPool) {
     // Ignore if already present
   }
   await dbPool.query(`
-    CREATE TABLE IF NOT EXISTS user_workspaces (
-      user_sub VARCHAR(128) NOT NULL,
-      file_name VARCHAR(255) NOT NULL DEFAULT '',
-      leads_json LONGTEXT NOT NULL,
-      stats_json TEXT NOT NULL,
-      emails_json LONGTEXT NOT NULL,
-      sent_ids_json TEXT NOT NULL,
-      updated_at BIGINT NOT NULL,
-      PRIMARY KEY (user_sub),
-      CONSTRAINT fk_workspace_user FOREIGN KEY (user_sub) REFERENCES users (sub) ON DELETE CASCADE
+    CREATE TABLE IF NOT EXISTS companies (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      user_id VARCHAR(128) NOT NULL,
+      company_name VARCHAR(255) NOT NULL DEFAULT '',
+      email VARCHAR(255) NOT NULL DEFAULT '',
+      website VARCHAR(512) NULL,
+      contact_name VARCHAR(255) NULL,
+      address VARCHAR(512) NULL,
+      additional_data JSON NULL,
+      generated_subject VARCHAR(500) NULL,
+      generated_email LONGTEXT NULL,
+      generated_meta JSON NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'imported',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      expires_at DATETIME NOT NULL,
+      PRIMARY KEY (id),
+      KEY idx_companies_user_id (user_id),
+      KEY idx_companies_expires_at (expires_at),
+      KEY idx_companies_user_expires (user_id, expires_at),
+      KEY idx_companies_user_email (user_id, email),
+      CONSTRAINT fk_companies_user FOREIGN KEY (user_id) REFERENCES users (sub) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 }
@@ -210,39 +243,78 @@ export async function getUserBySub(sub) {
 
 export async function upsertUser({ sub, email, name, avatarUrl }) {
   const now = Date.now();
+  const normEmail = String(email || "").trim().toLowerCase();
   const db = await getPool();
   if (db) {
-    const existing = await getUserBySub(sub);
-    const isNewUser = !existing;
-    if (isNewUser) {
+    // 1. Check strictly by stable Google account ID (OIDC sub) first
+    const existingBySub = await getUserBySub(sub);
+    if (existingBySub) {
       await db.query(
-        `INSERT INTO users (sub, email, name, avatar_url, onboarding_completed, created_at, updated_at, last_login_at)
-         VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
-        [sub, email, name || "", avatarUrl || "", now, now, now]
-      );
-    } else {
-      await db.query(
-        `UPDATE users SET email = ?, name = ?, avatar_url = ?, updated_at = ?, last_login_at = ? WHERE sub = ?`,
+        `UPDATE users
+         SET email = ?, name = ?, avatar_url = ?, updated_at = ?, last_login_at = ?
+         WHERE sub = ?`,
         [
-          email,
-          name || existing.name || "",
-          avatarUrl || existing.avatarUrl || "",
+          normEmail || existingBySub.email,
+          name || existingBySub.name || "",
+          avatarUrl || existingBySub.avatarUrl || "",
           now,
           now,
           sub,
         ]
       );
+      const user = await getUserBySub(sub);
+      return { user, isNewUser: false };
     }
+
+    // 2. Check if an account already exists with this verified email (prevent duplicate email crash)
+    const [emailRows] = await db.query(
+      "SELECT sub, email, name, avatar_url FROM users WHERE email = ? LIMIT 1",
+      [normEmail]
+    );
+    if (emailRows.length > 0) {
+      const existingRow = emailRows[0];
+      // Update existing account's login timestamp and metadata without creating a duplicate
+      await db.query(
+        `UPDATE users
+         SET name = ?, avatar_url = ?, updated_at = ?, last_login_at = ?
+         WHERE sub = ?`,
+        [
+          name || existingRow.name || "",
+          avatarUrl || existingRow.avatar_url || "",
+          now,
+          now,
+          existingRow.sub,
+        ]
+      );
+      const user = await getUserBySub(existingRow.sub);
+      return { user, isNewUser: false };
+    }
+
+    // 3. First-time sign-in: atomic insert keyed on Google `sub`
+    await db.query(
+      `INSERT INTO users (sub, email, name, avatar_url, onboarding_completed, created_at, updated_at, last_login_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         email = VALUES(email),
+         name = IF(VALUES(name) <> '', VALUES(name), name),
+         avatar_url = IF(VALUES(avatar_url) <> '', VALUES(avatar_url), avatar_url),
+         updated_at = VALUES(updated_at),
+         last_login_at = VALUES(last_login_at)`,
+      [sub, normEmail, name || "", avatarUrl || "", now, now, now]
+    );
     const user = await getUserBySub(sub);
-    return { user, isNewUser };
+    return { user, isNewUser: true };
   }
 
   const store = readLocalStore();
-  const existing = store.users[sub];
+  const existing =
+    store.users[sub] ||
+    Object.values(store.users).find((u) => u.email === normEmail);
   const isNewUser = !existing;
+  const userId = existing?.sub || sub;
   const user = {
-    sub,
-    email,
+    sub: userId,
+    email: normEmail,
     name: name || existing?.name || "",
     avatarUrl: avatarUrl || existing?.avatarUrl || "",
     onboardingCompleted: existing ? Boolean(existing.onboardingCompleted) : false,
@@ -250,7 +322,7 @@ export async function upsertUser({ sub, email, name, avatarUrl }) {
     updatedAt: now,
     lastLoginAt: now,
   };
-  store.users[sub] = user;
+  store.users[userId] = user;
   writeLocalStore(store);
   return { user, isNewUser };
 }
@@ -764,16 +836,448 @@ export async function saveUserWorkspace(sub, { fileName, leads, stats, emails, s
 }
 
 export async function clearUserWorkspace(sub) {
-  if (!sub) return;
-  const db = await getPool();
-  if (db) {
-    await db.query("DELETE FROM user_workspaces WHERE user_sub = ?", [sub]);
-    return { ok: true };
+  return clearAllCompanies(sub);
+}
+
+// ==============================================================================
+// Companies (Temporary imported records — 24h UTC expiration)
+// ==============================================================================
+
+const EMAIL_VALID_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+
+function parseJsonSafe(val, fallback) {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === "object") return val;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return fallback;
   }
-  const store = readLocalStore();
-  if (store.workspaces) {
-    delete store.workspaces[sub];
+}
+
+function toIsoUtc(val) {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  const s = String(val);
+  if (s.endsWith("Z")) return s;
+  return `${s.replace(" ", "T")}Z`;
+}
+
+function mapCompanyRow(r) {
+  const additionalData = parseJsonSafe(r.additional_data, {});
+  const generatedMeta = parseJsonSafe(r.generated_meta, null);
+  const generated =
+    r.generated_subject || r.generated_email || generatedMeta
+      ? {
+          ...(generatedMeta && typeof generatedMeta === "object" ? generatedMeta : {}),
+          subject: r.generated_subject ?? generatedMeta?.subject ?? "",
+          body: r.generated_email ?? generatedMeta?.body ?? "",
+        }
+      : null;
+
+  return {
+    id: Number(r.id),
+    userId: r.user_id,
+    name: r.company_name || "",
+    company_name: r.company_name || "",
+    email: r.email || "",
+    website: r.website || null,
+    contact_name: r.contact_name || "",
+    address: r.address || "",
+    raw: additionalData && typeof additionalData === "object" ? additionalData : {},
+    additional_data:
+      additionalData && typeof additionalData === "object" ? additionalData : {},
+    generated,
+    generated_subject: r.generated_subject || "",
+    generated_email: r.generated_email || "",
+    status: r.status || "imported",
+    created_at: toIsoUtc(r.created_at),
+    updated_at: toIsoUtc(r.updated_at),
+    expires_at: toIsoUtc(r.expires_at),
+  };
+}
+
+export async function importCompaniesBatch(userId, rawRows = []) {
+  if (!userId) throw new Error("Authenticated user ID is required.");
+  const rows = Array.isArray(rawRows) ? rawRows : [];
+  const totalRows = rows.length;
+
+  let imported = 0;
+  let skipped = 0;
+  let duplicates = 0;
+  let invalid = 0;
+  const seenEmailsInBatch = new Set();
+  const validToInsert = [];
+
+  const db = await getPool();
+  const existingEmailSet = new Set();
+  if (db) {
+    const [existing] = await db.query(
+      `SELECT LOWER(email) AS email
+       FROM companies
+       WHERE user_id = ? AND expires_at > UTC_TIMESTAMP() AND email <> ''`,
+      [userId]
+    );
+    for (const row of existing) {
+      if (row.email) existingEmailSet.add(String(row.email).toLowerCase());
+    }
+  } else {
+    const store = readLocalStore();
+    const nowMs = Date.now();
+    for (const c of store.companies || []) {
+      if (
+        c.user_id === userId &&
+        new Date(c.expires_at).getTime() > nowMs &&
+        c.email
+      ) {
+        existingEmailSet.add(String(c.email).toLowerCase());
+      }
+    }
+  }
+
+  for (const row of rows) {
+    if (!row || typeof row !== "object") {
+      skipped += 1;
+      continue;
+    }
+
+    const companyName = String(row.name || row.company_name || "").trim().slice(0, 255);
+    const email = String(row.email || "").trim().toLowerCase().slice(0, 255);
+    const website = row.website ? String(row.website).trim().slice(0, 512) : null;
+    const contactName = String(row.contact_name || row.contactName || "").trim().slice(0, 255) || null;
+    const address = String(row.address || "").trim().slice(0, 512) || null;
+    const additional = row.raw || row.additional_data || {};
+
+    const hasAnyValue =
+      companyName ||
+      email ||
+      website ||
+      contactName ||
+      address ||
+      Object.values(additional).some((v) => String(v || "").trim() !== "");
+
+    if (!hasAnyValue) {
+      skipped += 1;
+      continue;
+    }
+
+    if (!email || !EMAIL_VALID_RE.test(email)) {
+      invalid += 1;
+      continue;
+    }
+
+    if (seenEmailsInBatch.has(email) || existingEmailSet.has(email)) {
+      duplicates += 1;
+      continue;
+    }
+
+    seenEmailsInBatch.add(email);
+    validToInsert.push({
+      company_name: companyName || email.split("@")[0],
+      email,
+      website,
+      contact_name: contactName,
+      address,
+      additional_data: additional,
+    });
+  }
+
+  if (db) {
+    if (validToInsert.length > 0) {
+      const conn = await db.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query("SET time_zone = '+00:00'");
+
+        const CHUNK = 100;
+        for (let i = 0; i < validToInsert.length; i += CHUNK) {
+          const chunk = validToInsert.slice(i, i + CHUNK);
+          const placeholders = chunk
+            .map(() => "(?, ?, ?, ?, ?, ?, ?, 'imported', UTC_TIMESTAMP(), UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR))")
+            .join(", ");
+          const params = [];
+          for (const rec of chunk) {
+            params.push(
+              userId,
+              rec.company_name,
+              rec.email,
+              rec.website,
+              rec.contact_name,
+              rec.address,
+              JSON.stringify(rec.additional_data || {})
+            );
+          }
+          await conn.query(
+            `INSERT INTO companies
+             (user_id, company_name, email, website, contact_name, address, additional_data, status, created_at, updated_at, expires_at)
+             VALUES ${placeholders}`,
+            params
+          );
+          imported += chunk.length;
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
+      }
+    }
+  } else {
+    const store = readLocalStore();
+    store.companies = Array.isArray(store.companies) ? store.companies : [];
+    const nowIso = new Date().toISOString();
+    const expIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    let nextId =
+      store.companies.reduce((m, c) => Math.max(m, Number(c.id || 0)), 0) + 1;
+    for (const rec of validToInsert) {
+      store.companies.push({
+        id: nextId++,
+        user_id: userId,
+        ...rec,
+        generated_subject: null,
+        generated_email: null,
+        generated_meta: null,
+        status: "imported",
+        created_at: nowIso,
+        updated_at: nowIso,
+        expires_at: expIso,
+      });
+      imported += 1;
+    }
     writeLocalStore(store);
   }
-  return { ok: true };
+
+  const companies = await listCompanies(userId);
+  return {
+    totalRows,
+    imported,
+    skipped,
+    duplicates,
+    invalid,
+    companies,
+  };
+}
+
+export async function listCompanies(userId, { search = "", filter = "all" } = {}) {
+  if (!userId) return [];
+  const db = await getPool();
+  if (db) {
+    const params = [userId];
+    let sql = `
+      SELECT id, user_id, company_name, email, website, contact_name, address,
+             additional_data, generated_subject, generated_email, generated_meta,
+             status, created_at, updated_at, expires_at
+      FROM companies
+      WHERE user_id = ? AND expires_at > UTC_TIMESTAMP()
+    `;
+    const q = String(search || "").trim();
+    if (q) {
+      const like = `%${q}%`;
+      sql += ` AND (company_name LIKE ? OR email LIKE ? OR COALESCE(address, '') LIKE ? OR COALESCE(contact_name, '') LIKE ?)`;
+      params.push(like, like, like, like);
+    }
+    if (filter === "email") {
+      sql += ` AND email <> ''`;
+    } else if (filter === "drafted") {
+      sql += ` AND (status = 'drafted' OR generated_email IS NOT NULL)`;
+    } else if (filter === "sent") {
+      sql += ` AND status = 'sent'`;
+    } else if (filter === "pending") {
+      sql += ` AND status = 'imported' AND generated_email IS NULL`;
+    }
+    sql += ` ORDER BY id DESC`;
+
+    const [rows] = await db.query(sql, params);
+    return rows.map(mapCompanyRow);
+  }
+
+  const store = readLocalStore();
+  const nowMs = Date.now();
+  const q = String(search || "").trim().toLowerCase();
+  return (store.companies || [])
+    .filter((c) => {
+      if (c.user_id !== userId) return false;
+      if (new Date(c.expires_at).getTime() <= nowMs) return false;
+      if (filter === "email" && !c.email) return false;
+      if (filter === "drafted" && c.status !== "drafted" && !c.generated_email) return false;
+      if (filter === "sent" && c.status !== "sent") return false;
+      if (filter === "pending" && (c.status !== "imported" || c.generated_email)) return false;
+      if (q) {
+        const hay = `${c.company_name || ""} ${c.email || ""} ${c.address || ""} ${c.contact_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => Number(b.id) - Number(a.id))
+    .map(mapCompanyRow);
+}
+
+export async function getCompanyById(userId, id) {
+  const numId = Number(id);
+  if (!userId || !Number.isFinite(numId) || numId <= 0) return null;
+  const db = await getPool();
+  if (db) {
+    const [rows] = await db.query(
+      `SELECT id, user_id, company_name, email, website, contact_name, address,
+              additional_data, generated_subject, generated_email, generated_meta,
+              status, created_at, updated_at, expires_at
+       FROM companies
+       WHERE id = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP()
+       LIMIT 1`,
+      [numId, userId]
+    );
+    return rows.length ? mapCompanyRow(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  const nowMs = Date.now();
+  const found = (store.companies || []).find(
+    (c) =>
+      Number(c.id) === numId &&
+      c.user_id === userId &&
+      new Date(c.expires_at).getTime() > nowMs
+  );
+  return found ? mapCompanyRow(found) : null;
+}
+
+export async function updateCompanyEmail(
+  userId,
+  id,
+  { subject, body, meta, status } = {}
+) {
+  const numId = Number(id);
+  if (!userId || !Number.isFinite(numId) || numId <= 0) return null;
+  const db = await getPool();
+  if (db) {
+    // Strictly preserve expires_at (never extend 24h expiration on edit/regenerate)
+    const [res] = await db.query(
+      `UPDATE companies
+       SET generated_subject = ?,
+           generated_email = ?,
+           generated_meta = ?,
+           status = COALESCE(?, status),
+           updated_at = UTC_TIMESTAMP()
+       WHERE id = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP()`,
+      [
+        String(subject ?? "").slice(0, 500),
+        body !== undefined && body !== null ? String(body) : null,
+        meta ? JSON.stringify(meta) : null,
+        status || null,
+        numId,
+        userId,
+      ]
+    );
+    if (!res.affectedRows) return null;
+    return getCompanyById(userId, numId);
+  }
+
+  const store = readLocalStore();
+  const nowMs = Date.now();
+  const idx = (store.companies || []).findIndex(
+    (c) =>
+      Number(c.id) === numId &&
+      c.user_id === userId &&
+      new Date(c.expires_at).getTime() > nowMs
+  );
+  if (idx === -1) return null;
+  store.companies[idx] = {
+    ...store.companies[idx],
+    generated_subject: String(subject ?? "").slice(0, 500),
+    generated_email: body !== undefined && body !== null ? String(body) : null,
+    generated_meta: meta || null,
+    status: status || store.companies[idx].status,
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalStore(store);
+  return mapCompanyRow(store.companies[idx]);
+}
+
+export async function markCompanySent(userId, id) {
+  const numId = Number(id);
+  if (!userId || !Number.isFinite(numId) || numId <= 0) return null;
+  const db = await getPool();
+  if (db) {
+    await db.query(
+      `UPDATE companies
+       SET status = 'sent', updated_at = UTC_TIMESTAMP()
+       WHERE id = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP()`,
+      [numId, userId]
+    );
+    return getCompanyById(userId, numId);
+  }
+  const store = readLocalStore();
+  const idx = (store.companies || []).findIndex(
+    (c) => Number(c.id) === numId && c.user_id === userId
+  );
+  if (idx === -1) return null;
+  store.companies[idx].status = "sent";
+  store.companies[idx].updated_at = new Date().toISOString();
+  writeLocalStore(store);
+  return mapCompanyRow(store.companies[idx]);
+}
+
+export async function deleteCompanyById(userId, id) {
+  const numId = Number(id);
+  if (!userId || !Number.isFinite(numId) || numId <= 0) return 0;
+  const db = await getPool();
+  if (db) {
+    const [res] = await db.query(
+      "DELETE FROM companies WHERE id = ? AND user_id = ?",
+      [numId, userId]
+    );
+    return Number(res.affectedRows || 0);
+  }
+  const store = readLocalStore();
+  const before = (store.companies || []).length;
+  store.companies = (store.companies || []).filter(
+    (c) => !(Number(c.id) === numId && c.user_id === userId)
+  );
+  writeLocalStore(store);
+  return before - store.companies.length;
+}
+
+export async function deleteCompaniesByIds(userId, ids = []) {
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((x) => Number(x))
+        .filter((n) => Number.isFinite(n) && n > 0)
+    )
+  );
+  if (!userId || cleanIds.length === 0) return 0;
+
+  const db = await getPool();
+  if (db) {
+    const placeholders = cleanIds.map(() => "?").join(",");
+    const [res] = await db.query(
+      `DELETE FROM companies WHERE user_id = ? AND id IN (${placeholders})`,
+      [userId, ...cleanIds]
+    );
+    return Number(res.affectedRows || 0);
+  }
+  const idSet = new Set(cleanIds);
+  const store = readLocalStore();
+  const before = (store.companies || []).length;
+  store.companies = (store.companies || []).filter(
+    (c) => !(c.user_id === userId && idSet.has(Number(c.id)))
+  );
+  writeLocalStore(store);
+  return before - store.companies.length;
+}
+
+export async function clearAllCompanies(userId) {
+  if (!userId) return { ok: true, deleted: 0 };
+  const db = await getPool();
+  if (db) {
+    const [res] = await db.query("DELETE FROM companies WHERE user_id = ?", [
+      userId,
+    ]);
+    return { ok: true, deleted: Number(res.affectedRows || 0) };
+  }
+  const store = readLocalStore();
+  const before = (store.companies || []).length;
+  store.companies = (store.companies || []).filter((c) => c.user_id !== userId);
+  writeLocalStore(store);
+  return { ok: true, deleted: before - store.companies.length };
 }

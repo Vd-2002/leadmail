@@ -12,8 +12,8 @@ import {
   getSessionRecord,
 } from "./db.js";
 
-export const SESSION_COOKIE_NAME = "leadmail_session";
-export const OAUTH_COOKIE_NAME = "leadmail_oauth_state";
+export const SESSION_COOKIE_NAME = "mailcompass_session";
+export const OAUTH_COOKIE_NAME = "mailcompass_oauth_state";
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days
 
 export function isHttpsRequest(request) {
@@ -22,6 +22,12 @@ export function isHttpsRequest(request) {
     .trim()
     .toLowerCase();
   if (forwarded) return forwarded === "https";
+  const host = (request.headers.get("host") || "").toLowerCase();
+  const isLocalHost =
+    host.startsWith("localhost") ||
+    host.startsWith("127.0.0.1") ||
+    host.startsWith("[::1]");
+  if (isLocalHost) return request.nextUrl?.protocol === "https:";
   if (process.env.NODE_ENV === "production") return true;
   return request.nextUrl?.protocol === "https:";
 }
@@ -34,6 +40,13 @@ export function cookieOptions(request, maxAge) {
     path: "/",
     maxAge,
   };
+}
+
+export function clearCookie(response, name, request) {
+  response.cookies.set(name, "", {
+    ...cookieOptions(request, 0),
+    expires: new Date(0),
+  });
 }
 
 export async function createUserSession({ sub, email, name }) {

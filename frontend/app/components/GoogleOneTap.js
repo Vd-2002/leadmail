@@ -33,7 +33,7 @@ export default function GoogleOneTap({ onSuccess }) {
       window.google.accounts.id.initialize({
         client_id: clientId,
         callback: handleCredentialResponse,
-        auto_select: true,
+        auto_select: false,
         cancel_on_tap_outside: true,
       });
       window.google.accounts.id.prompt();

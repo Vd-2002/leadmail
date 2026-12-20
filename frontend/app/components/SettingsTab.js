@@ -241,7 +241,7 @@ export default function SettingsTab({
   function handleExport() {
     const { profile } = validateProfile(form, { requireCore: false });
     const envelope = {
-      app: "leadmail",
+      app: "mailcompass",
       type: "sender_profile",
       schema_version: PROFILE_SCHEMA_VERSION,
       exported_at: new Date().toISOString(),
@@ -259,7 +259,7 @@ export default function SettingsTab({
     const datePart = new Date().toISOString().slice(0, 10);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `leadmail-profile-${datePart}.json`;
+    a.download = `mailcompass-profile-${datePart}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();

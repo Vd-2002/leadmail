@@ -16,12 +16,14 @@ import {
 import { createUserSession } from "./session.js";
 
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
+export const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 export const LOGIN_SCOPES = ["openid", "email", "profile"];
 export const OAUTH_SCOPES = [
   "openid",
   "email",
   "profile",
   GMAIL_SEND_SCOPE,
+  GMAIL_READONLY_SCOPE,
 ];
 const OAUTH_STATE_TTL_SECONDS = 600;
 
@@ -39,7 +41,7 @@ export function getGoogleOAuthConfig() {
 }
 
 export async function startGoogleOAuth({
-  forceConsent = true,
+  forceConsent = false,
   returnTab = "workspace",
   intent = "login",
 } = {}) {
@@ -53,31 +55,36 @@ export async function startGoogleOAuth({
   const csrfBinding = crypto.randomBytes(24).toString("base64url");
   const stateHash = sha256Hex(state);
 
+  const normalizedIntent = intent === "gmail" ? "gmail" : "login";
+
   await saveOAuthState(
     stateHash,
     {
       codeVerifier,
       csrfBinding,
       returnTab,
-      intent,
+      intent: normalizedIntent,
       createdAt: Date.now(),
     },
     OAUTH_STATE_TTL_SECONDS
   );
 
-  const scopes = OAUTH_SCOPES;
+  // Keep Google login logically separate from Gmail send authorization
+  const scopes = normalizedIntent === "gmail" ? OAUTH_SCOPES : LOGIN_SCOPES;
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
     scope: scopes.join(" "),
-    access_type: "offline",
-    include_granted_scopes: "true",
     state,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
   });
-  if (forceConsent) {
+  if (normalizedIntent === "gmail") {
+    params.set("access_type", "offline");
+    params.set("include_granted_scopes", "true");
+    params.set("prompt", "consent select_account");
+  } else if (forceConsent) {
     params.set("prompt", "consent select_account");
   } else {
     params.set("prompt", "select_account");
@@ -179,56 +186,65 @@ export async function completeGoogleOAuth({ code, state, oauthCookieValue }) {
   }
 
   const { user, isNewUser } = await upsertUser({ sub, email, name, avatarUrl });
-  const existingConn = await getGmailConnection(sub);
+  const effectiveSub = user?.sub || sub;
+  const existingConn = await getGmailConnection(effectiveSub);
   const now = Date.now();
   let gmailWarning = "";
+  let gmailConnected = false;
 
-  if (grantedScopes.has(GMAIL_SEND_SCOPE)) {
-    let encryptedRefreshToken = "";
-    if (tokenData.refresh_token) {
-      encryptedRefreshToken = encryptToken(tokenData.refresh_token, sub);
-    } else if (existingConn?.encryptedRefreshToken) {
-      encryptedRefreshToken = existingConn.encryptedRefreshToken;
-    }
+  // Only update Gmail OAuth tokens during Gmail authorization intent (or if Google explicitly returned them)
+  if (intent === "gmail") {
+    if (grantedScopes.has(GMAIL_SEND_SCOPE)) {
+      let encryptedRefreshToken = "";
+      if (tokenData.refresh_token) {
+        encryptedRefreshToken = encryptToken(tokenData.refresh_token, effectiveSub);
+      } else if (existingConn?.encryptedRefreshToken) {
+        encryptedRefreshToken = existingConn.encryptedRefreshToken;
+      }
 
-    if (encryptedRefreshToken) {
-      const expiresInSec = Math.max(60, Number(tokenData.expires_in || 3600));
-      const accessTokenExpiresAt = now + expiresInSec * 1000;
-      const encryptedAccessToken = encryptToken(tokenData.access_token, sub);
-      await saveGmailConnection(sub, {
-        sub,
-        email,
-        encryptedRefreshToken,
-        encryptedAccessToken,
-        accessTokenExpiresAt,
-        scopes: Array.from(grantedScopes),
-        status: "connected",
-        lastError: "",
-        connectedAt: existingConn?.connectedAt || now,
-        updatedAt: now,
-      });
-    } else if (intent === "gmail") {
-      gmailWarning = "no_refresh_token";
+      if (encryptedRefreshToken) {
+        const expiresInSec = Math.max(60, Number(tokenData.expires_in || 3600));
+        const accessTokenExpiresAt = now + expiresInSec * 1000;
+        const encryptedAccessToken = encryptToken(tokenData.access_token, effectiveSub);
+        await saveGmailConnection(effectiveSub, {
+          sub: effectiveSub,
+          email,
+          encryptedRefreshToken,
+          encryptedAccessToken,
+          accessTokenExpiresAt,
+          scopes: Array.from(grantedScopes),
+          status: "connected",
+          lastError: "",
+          connectedAt: existingConn?.connectedAt || now,
+          updatedAt: now,
+        });
+        gmailConnected = true;
+      } else {
+        gmailWarning = "no_refresh_token";
+      }
+    } else {
+      gmailWarning = "insufficient_scope";
     }
-  } else if (intent === "gmail") {
-    gmailWarning = "insufficient_scope";
   }
 
   const session = await createUserSession({
-    sub,
-    email,
+    sub: effectiveSub,
+    email: user?.email || email,
     name: name || user?.name || "",
   });
 
   return {
-    sub,
-    email,
+    sub: effectiveSub,
+    email: user?.email || email,
     name: name || user?.name || "",
     isNewUser,
+    intent,
+    gmailConnected,
     onboardingCompleted: Boolean(user?.onboardingCompleted),
     gmailWarning,
     cookieValue: session.cookieValue,
-    returnTab: storedState.returnTab || (user?.onboardingCompleted ? "workspace" : "onboarding"),
+    returnTab:
+      storedState.returnTab || (intent === "gmail" ? "settings" : "workspace"),
   };
 }
 
@@ -257,10 +273,16 @@ export async function getGmailConnectionSummary(sub) {
   }
 
   const status = conn.status || "disconnected";
+  const scopes = Array.isArray(conn.scopes) ? conn.scopes : [];
+  const hasSendScope = scopes.includes(GMAIL_SEND_SCOPE);
+  const hasReadScope = scopes.includes(GMAIL_READONLY_SCOPE);
   return {
     connected: status === "connected" && Boolean(conn.encryptedRefreshToken),
     status,
     email: conn.email || "",
+    hasSendScope,
+    hasReadScope,
+    needsScopeUpgrade: status === "connected" && Boolean(conn.encryptedRefreshToken) && !hasReadScope,
     needsReconnect: status === "revoked" || status === "expired",
     lastError: conn.lastError || "",
     updatedAt: conn.updatedAt || null,

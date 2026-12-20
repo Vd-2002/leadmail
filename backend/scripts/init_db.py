@@ -1,4 +1,4 @@
-"""Initialize the LeadMail MySQL database schema from backend/db/schema.sql."""
+"""Initialize the MailCompass MySQL database schema from backend/db/schema.sql."""
 
 import os
 import sys
@@ -83,7 +83,7 @@ def main() -> int:
                 if upper.startswith("CREATE DATABASE") or upper.startswith("USE "):
                     continue
                 cur.execute(stmt)
-        print("All LeadMail tables created/verified successfully:")
+        print("All MailCompass tables created/verified successfully:")
         with conn.cursor() as cur:
             cur.execute("SHOW TABLES")
             for row in cur.fetchall():

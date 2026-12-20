@@ -50,7 +50,7 @@ export default function UploadHero({ onFileSelect, uploading }) {
           onDrop={handleDrop}
         >
           <input
-            id="leadmail-file-input"
+            id="mailcompass-file-input"
             type="file"
             className="dropzone-file-input"
             accept=".xlsx,.xls,.csv"
@@ -75,7 +75,7 @@ export default function UploadHero({ onFileSelect, uploading }) {
         </div>
 
         <div className="import-footer">
-          <span>Any column order is supported.</span>
+          <span>Imported company data is automatically deleted 24 hours after import.</span>
           <button
             type="button"
             className="link-btn"

@@ -34,6 +34,14 @@ const nextConfig = {
           destination: `${backendUrl}/api/generate`,
         },
         {
+          source: "/api/generate-reply",
+          destination: `${backendUrl}/api/generate-reply`,
+        },
+        {
+          source: "/api/generate-followup",
+          destination: `${backendUrl}/api/generate-followup`,
+        },
+        {
           source: "/api/persona",
           destination: `${backendUrl}/api/persona`,
         },

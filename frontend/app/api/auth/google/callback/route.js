@@ -4,6 +4,7 @@ import {
   OAUTH_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
+  clearCookie,
   cookieOptions,
 } from "../../../../../lib/session";
 
@@ -24,10 +25,10 @@ export async function GET(request) {
 
   const redirectError = (reason) => {
     const res = NextResponse.redirect(
-      `${baseUrl}/?tab=settings&gmail_error=${encodeURIComponent(reason)}`,
+      `${baseUrl}/?auth_error=${encodeURIComponent(reason)}`,
       { status: 302 }
     );
-    res.cookies.delete(OAUTH_COOKIE_NAME);
+    clearCookie(res, OAUTH_COOKIE_NAME, request);
     return res;
   };
 
@@ -49,12 +50,14 @@ export async function GET(request) {
     );
     const extraQuery = result.gmailWarning
       ? `&gmail_error=${encodeURIComponent(result.gmailWarning)}`
-      : "&gmail=connected";
+      : result.intent === "gmail" && result.gmailConnected
+      ? "&gmail=connected"
+      : "";
     const res = NextResponse.redirect(
       `${baseUrl}/?tab=${targetTab}${extraQuery}`,
       { status: 302 }
     );
-    res.cookies.delete(OAUTH_COOKIE_NAME);
+    clearCookie(res, OAUTH_COOKIE_NAME, request);
     res.cookies.set(
       SESSION_COOKIE_NAME,
       result.cookieValue,
@@ -62,6 +65,7 @@ export async function GET(request) {
     );
     return res;
   } catch (err) {
+    console.error("[MailCompass OAuth] Callback failed:", err.code || err.message);
     return redirectError(err.code || "server_error");
   }
 }

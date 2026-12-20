@@ -278,7 +278,7 @@ export async function computeProfileHash(profile) {
 }
 
 /**
- * Parses and validates an imported LeadMail sender profile JSON string.
+ * Parses and validates an imported MailCompass sender profile JSON string.
  */
 export function parseImportedProfileJson(rawText) {
   if (typeof rawText !== "string" || !rawText.trim()) {
@@ -298,8 +298,8 @@ export function parseImportedProfileJson(rawText) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { valid: false, error: "Invalid profile file structure." };
   }
-  if (parsed.app !== "leadmail") {
-    return { valid: false, error: 'Invalid file: expected "app": "leadmail".' };
+  if (parsed.app !== "mailcompass" && parsed.app !== "leadmail") {
+    return { valid: false, error: 'Invalid file: expected "app": "mailcompass".' };
   }
   if (parsed.type !== "sender_profile") {
     return { valid: false, error: 'Invalid file: expected "type": "sender_profile".' };

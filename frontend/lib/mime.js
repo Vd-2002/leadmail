@@ -95,6 +95,8 @@ export function buildMimeBase64Url({
   cc = [],
   bcc = [],
   replyTo = "",
+  inReplyTo = "",
+  references = "",
   subject = "",
   textBody = "",
   htmlBody = "",
@@ -110,6 +112,10 @@ export function buildMimeBase64Url({
   if (cc.length > 0) headers.push(`Cc: ${cc.join(", ")}`);
   if (bcc.length > 0) headers.push(`Bcc: ${bcc.join(", ")}`);
   if (replyTo) headers.push(`Reply-To: ${replyTo}`);
+  const cleanInReplyTo = String(inReplyTo || "").replace(/[\r\n]+/g, " ").trim();
+  const cleanReferences = String(references || "").replace(/[\r\n]+/g, " ").trim();
+  if (cleanInReplyTo) headers.push(`In-Reply-To: ${cleanInReplyTo}`);
+  if (cleanReferences) headers.push(`References: ${cleanReferences}`);
   headers.push(`Subject: ${encodeHeaderValue(cleanSubject)}`);
   headers.push("MIME-Version: 1.0");
 

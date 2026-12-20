@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
 import {
-  clearUserWorkspace,
-  getUserWorkspace,
-  saveUserWorkspace,
+  clearAllCompanies,
+  listCompanies,
 } from "../../../lib/db";
 import { requireAuth } from "../../../lib/session";
 
@@ -13,16 +12,24 @@ export async function GET(request) {
     const auth = await requireAuth(request);
     if (auth.error) return auth.error;
 
-    const workspace = await getUserWorkspace(auth.session.sub);
-    return NextResponse.json(
-      workspace || {
-        fileName: "",
-        leads: [],
-        stats: null,
-        emails: {},
-        sentIds: {},
-      }
-    );
+    const companies = await listCompanies(auth.session.sub);
+    const emails = {};
+    const sentIds = {};
+    for (const c of companies) {
+      if (c.generated) emails[c.id] = c.generated;
+      if (c.status === "sent") sentIds[c.id] = true;
+    }
+
+    return NextResponse.json({
+      fileName: "",
+      leads: companies,
+      stats: {
+        total: companies.length,
+        with_email: companies.filter((c) => Boolean(c.email)).length,
+      },
+      emails,
+      sentIds,
+    });
   } catch (err) {
     return NextResponse.json(
       { detail: err.message || "Failed to load saved workspace." },
@@ -32,30 +39,9 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-  try {
-    const auth = await requireAuth(request, { checkCsrf: true });
-    if (auth.error) return auth.error;
-
-    const body = await request.json().catch(() => null);
-    if (!body || typeof body !== "object") {
-      return NextResponse.json({ detail: "Invalid workspace payload." }, { status: 400 });
-    }
-
-    const result = await saveUserWorkspace(auth.session.sub, {
-      fileName: body.fileName || "",
-      leads: Array.isArray(body.leads) ? body.leads : [],
-      stats: body.stats || null,
-      emails: body.emails && typeof body.emails === "object" ? body.emails : {},
-      sentIds: body.sentIds && typeof body.sentIds === "object" ? body.sentIds : {},
-    });
-
-    return NextResponse.json(result);
-  } catch (err) {
-    return NextResponse.json(
-      { detail: err.message || "Failed to save workspace." },
-      { status: 500 }
-    );
-  }
+  const auth = await requireAuth(request, { checkCsrf: true });
+  if (auth.error) return auth.error;
+  return NextResponse.json({ ok: true, deprecated: true, use: "/api/companies" });
 }
 
 export async function DELETE(request) {
@@ -63,7 +49,7 @@ export async function DELETE(request) {
     const auth = await requireAuth(request, { checkCsrf: true });
     if (auth.error) return auth.error;
 
-    await clearUserWorkspace(auth.session.sub);
+    await clearAllCompanies(auth.session.sub);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

@@ -50,9 +50,10 @@ export async function POST(request) {
     }
 
     const { user, isNewUser } = await upsertUser({ sub, email, name, avatarUrl });
+    const effectiveSub = user?.sub || sub;
     const session = await createUserSession({
-      sub,
-      email,
+      sub: effectiveSub,
+      email: user?.email || email,
       name: name || user?.name || "",
     });
 

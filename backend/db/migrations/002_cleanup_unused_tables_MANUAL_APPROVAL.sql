@@ -1,0 +1,38 @@
+-- ==============================================================================
+-- Migration 002: Cleanup of Confirmed Unused / Obsolete Tables
+-- ==============================================================================
+-- WARNING: DESTRUCTIVE SCRIPT — DO NOT RUN WITHOUT EXPLICIT APPROVAL
+--          AND A VERIFIED DATABASE BACKUP.
+--
+-- Backup command (run BEFORE executing any DROP TABLE):
+--   mysqldump -h <MYSQL_HOST> -P <MYSQL_PORT> -u <MYSQL_USER> -p \
+--     --ssl-mode=PREFERRED --single-transaction <MYSQL_DATABASE> \
+--     > backup_before_cleanup_$(date +%Y%m%d_%H%M%S).sql
+--
+-- Audit findings (verified against live FreeDB MySQL and entire codebase):
+--   - `campaigns`          (0 rows): Unused. Bulk campaigns are stored in Upstash Redis (`lib/gmail.js`).
+--   - `rate_limits`        (0 rows): Unused. Rate limits are stored in Upstash Redis (`lib/gmail.js`).
+--   - `send_dedupes`       (0 rows): Unused. Send deduplication uses Upstash Redis (`lib/gmail.js`).
+--   - `suppressions`       (0 rows): Unused. Suppression lists are stored in Upstash Redis (`lib/gmail.js`).
+--   - `unsubscribe_tokens` (0 rows): Unused. Unsubscribe tokens are stored in Upstash Redis (`lib/gmail.js`).
+--   - `user_workspaces`    (0 rows): Replaced by the normalized `companies` table with 24h UTC expiration.
+--
+-- Active tables that MUST BE KEPT:
+--   - `users`             (permanent Google accounts)
+--   - `sessions`          (server-side authentication sessions)
+--   - `oauth_states`      (short-lived OAuth PKCE/CSRF state)
+--   - `gmail_connections` (encrypted Gmail sending OAuth tokens)
+--   - `user_profiles`     (sender profile & AI persona)
+--   - `companies`         (imported company records with 24h UTC expiration)
+-- ==============================================================================
+
+-- Uncomment ONLY after taking a verified backup and receiving owner approval:
+-- DROP TABLE IF EXISTS `campaigns`;
+-- DROP TABLE IF EXISTS `rate_limits`;
+-- DROP TABLE IF EXISTS `send_dedupes`;
+-- DROP TABLE IF EXISTS `suppressions`;
+-- DROP TABLE IF EXISTS `unsubscribe_tokens`;
+-- DROP TABLE IF EXISTS `user_workspaces`;
+
+-- Verify remaining tables after cleanup:
+-- SHOW TABLES;

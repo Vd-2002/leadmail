@@ -10,7 +10,7 @@ export async function GET(request) {
     const returnTab = request.nextUrl.searchParams.get("tab") || "workspace";
     const intent = request.nextUrl.searchParams.get("intent") === "gmail" ? "gmail" : "login";
     const { authUrl, oauthCookieValue } = await startGoogleOAuth({
-      forceConsent: true,
+      forceConsent: intent === "gmail",
       returnTab,
       intent,
     });

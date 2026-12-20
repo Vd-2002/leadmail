@@ -220,6 +220,9 @@ export async function sendSingleEmail({
   body,
   htmlBody = "",
   replyTo = "",
+  threadId = "",
+  inReplyTo = "",
+  references = "",
   attachments = [],
   variables = {},
   idempotencyKey = "",
@@ -282,12 +285,19 @@ export async function sendSingleEmail({
     cc: ccList,
     bcc: bccList,
     replyTo: cleanReplyTo || connectedEmail,
+    inReplyTo,
+    references,
     subject: renderedSubject,
     textBody: renderedBody,
     htmlBody: renderedHtml,
     attachments: validAttachments,
     unsubscribeUrl,
   });
+
+  const payloadBody = {
+    raw: rawMime,
+    ...(threadId ? { threadId: String(threadId).trim() } : {}),
+  };
 
   let lastErr = null;
   let refreshedOn401 = false;
@@ -302,7 +312,7 @@ export async function sendSingleEmail({
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ raw: rawMime }),
+        body: JSON.stringify(payloadBody),
       });
       data = await res.json().catch(() => ({}));
     } catch {
@@ -321,7 +331,7 @@ export async function sendSingleEmail({
       await incrementCounters(sub);
       await redis.set(
         dedupeKey,
-        { messageId: data.id, sentAt: Date.now() },
+        { messageId: data.id, threadId: data.threadId || threadId || "", sentAt: Date.now() },
         { ex: DEDUPE_TTL_SECONDS }
       );
       const usage = await getDailyUsage(sub);
@@ -330,6 +340,10 @@ export async function sendSingleEmail({
         from: connectedEmail,
         to: toList,
         messageId: data.id,
+        threadId: data.threadId || threadId || "",
+        subject: renderedSubject,
+        body: renderedBody,
+        htmlBody: renderedHtml,
         ...usage,
       };
     }

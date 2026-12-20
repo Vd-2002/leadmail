@@ -1,6 +1,9 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ComposerPanel from "./components/ComposerPanel";
+import ConversationView from "./components/ConversationView";
+import DashboardOverview from "./components/DashboardOverview";
+import FollowupsView from "./components/FollowupsView";
 import {
   CheckIcon,
   CloseIcon,
@@ -9,6 +12,7 @@ import {
 } from "./components/Icons";
 import LandingPage from "./components/LandingPage";
 import LeadList from "./components/LeadList";
+import SentInboxView from "./components/SentInboxView";
 import SettingsTab from "./components/SettingsTab";
 import UploadHero from "./components/UploadHero";
 import { formatFullEmail } from "./components/helpers";
@@ -21,17 +25,45 @@ const PRESETS = [
 ];
 
 const OAUTH_ERROR_MESSAGES = {
-  cancelled: "Google authorization was cancelled. Connect Gmail whenever you're ready.",
-  invalid_state: "Your OAuth session expired or failed CSRF validation. Please try connecting again.",
+  cancelled: "Google authorization was cancelled. Try again whenever you're ready.",
+  invalid_state: "Your OAuth session expired or failed CSRF validation. Please try signing in again.",
   token_exchange_failed: "Google could not complete the authorization exchange. Please try again.",
   insufficient_scope:
-    "Gmail send permission was not granted. Please check the gmail.send permission on Google's consent screen.",
+    "Gmail permission was not granted. Please approve the requested Gmail permissions on Google's consent screen.",
   invalid_id_token: "Could not verify your Google account identity token. Please try again.",
-  unverified_email: "Your Google account email must be verified to connect Gmail.",
+  unverified_email: "Your Google account email must be verified to sign in.",
   no_refresh_token:
     "Google did not return a refresh token. Please reconnect and approve offline access.",
-  server_error: "An unexpected server error occurred while connecting Gmail. Please try again.",
+  oauth_failed: "Google sign-in failed. Please try again.",
+  server_error: "An unexpected server error occurred during Google authentication. Please try again.",
 };
+
+const NAV_ITEMS = [
+  { key: "dashboard", label: "Dashboard" },
+  { key: "leads", label: "Company Leads" },
+  { key: "inbox", label: "Inbox" },
+  { key: "sent", label: "Sent Emails" },
+  { key: "followups", label: "Follow-ups" },
+  { key: "settings", label: "Settings" },
+];
+
+function hydrateCompanies(companies = []) {
+  const nextEmails = {};
+  const nextSentIds = {};
+  for (const c of companies) {
+    if (c.generated) nextEmails[c.id] = c.generated;
+    if (c.status === "sent") nextSentIds[c.id] = true;
+  }
+  return {
+    leads: companies,
+    emails: nextEmails,
+    sentIds: nextSentIds,
+    stats: {
+      total: companies.length,
+      with_email: companies.filter((c) => Boolean(c.email)).length,
+    },
+  };
+}
 
 export default function Home() {
   const [sessionLoaded, setSessionLoaded] = useState(false);
@@ -42,31 +74,45 @@ export default function Home() {
     connected: false,
     status: "disconnected",
     email: "",
+    hasReadScope: false,
+    needsScopeUpgrade: false,
     needsReconnect: false,
     lastError: "",
   });
   const [usage, setUsage] = useState(null);
   const [suppressed, setSuppressed] = useState([]);
 
+  const [activeTab, setActiveTab] = useState("leads");
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [returnTabAfterConv, setReturnTabAfterConv] = useState("sent");
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [syncingInbox, setSyncingInbox] = useState(false);
+  const [preselectedFollowups, setPreselectedFollowups] = useState(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState(null);
   const [fileName, setFileName] = useState("");
   const [sel, setSel] = useState(null);
+  const [checkedIds, setCheckedIds] = useState([]);
   const [emails, setEmails] = useState({});
   const [busy, setBusy] = useState({});
   const [sending, setSending] = useState({});
   const [sentIds, setSentIds] = useState({});
   const [err, setErr] = useState("");
+  const [importSummary, setImportSummary] = useState(null);
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [extra, setExtra] = useState("");
   const [filter, setFilter] = useState("email");
   const [search, setSearch] = useState("");
   const [uploading, setUploading] = useState(false);
   const [batchProgress, setBatchProgress] = useState(null);
   const [toasts, setToasts] = useState([]);
-  const [activeTab, setActiveTab] = useState("workspace");
   const [mobilePane, setMobilePane] = useState("list");
   const [senderSettings, setSenderSettings] = useState({});
   const [oauthNotice, setOauthNotice] = useState(null);
+  const [authNotice, setAuthNotice] = useState(null);
   const [versionInfo, setVersionInfo] = useState({
     frontendSha: "…",
     backendSha: "…",
@@ -74,7 +120,8 @@ export default function Home() {
   });
 
   const stopBatchRef = useRef(false);
-  const workspaceLoadedRef = useRef(false);
+  const companiesLoadedRef = useRef(false);
+  const patchTimersRef = useRef({});
 
   async function parseResponse(r) {
     const raw = await r.text();
@@ -90,28 +137,38 @@ export default function Home() {
     setToasts((t) => [...t, { id, message, type }]);
     setTimeout(() => {
       setToasts((t) => t.filter((x) => x.id !== id));
-    }, 3400);
+    }, 3600);
   }, []);
 
-  const persistWorkspace = useCallback(
-    async (nextState) => {
-      if (!csrfToken) return;
-      try {
-        await fetch("/api/workspace", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": csrfToken,
-          },
-          credentials: "include",
-          body: JSON.stringify(nextState),
-        });
-      } catch {
-        // Best-effort persistence
+  const refreshUnreadCount = useCallback(async () => {
+    try {
+      const res = await fetch("/api/gmail/sync", { credentials: "include" });
+      if (res.ok) {
+        const data = await res.json();
+        setUnreadCount(Number(data.unreadCount || 0));
       }
-    },
-    [csrfToken]
-  );
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadCompanies = useCallback(async (selectFirst = false) => {
+    const res = await fetch("/api/companies", { credentials: "include" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = Array.isArray(data.companies) ? data.companies : [];
+    const hydrated = hydrateCompanies(list);
+    setLeads(hydrated.leads);
+    setEmails(hydrated.emails);
+    setSentIds(hydrated.sentIds);
+    setStats(hydrated.stats);
+    setCheckedIds((prev) => prev.filter((id) => list.some((c) => c.id === id)));
+    setSel((prev) => {
+      if (!selectFirst && prev && list.some((c) => c.id === prev)) return prev;
+      const first = list.find((l) => l.email) || list[0];
+      return first ? first.id : null;
+    });
+  }, []);
 
   const refreshAccountState = useCallback(async () => {
     try {
@@ -137,6 +194,8 @@ export default function Home() {
             connected: Boolean(conn.connected),
             status: conn.status || "disconnected",
             email: conn.email || "",
+            hasReadScope: Boolean(conn.hasReadScope),
+            needsScopeUpgrade: Boolean(conn.needsScopeUpgrade),
             needsReconnect: Boolean(conn.needsReconnect),
             lastError: conn.lastError || "",
           });
@@ -151,33 +210,25 @@ export default function Home() {
           if (Array.isArray(st.suppressed)) setSuppressed(st.suppressed);
         }
 
-        if (!workspaceLoadedRef.current) {
-          workspaceLoadedRef.current = true;
-          const wsRes = await fetch("/api/workspace", { credentials: "include" });
-          if (wsRes.ok) {
-            const ws = await wsRes.json();
-            if (ws && Array.isArray(ws.leads) && ws.leads.length > 0) {
-              setLeads(ws.leads);
-              setStats(ws.stats || null);
-              setFileName(ws.fileName || "");
-              setEmails(ws.emails || {});
-              setSentIds(ws.sentIds || {});
-              const first = ws.leads.find((l) => l.email) || ws.leads[0];
-              setSel(first ? first.id : null);
-            }
-          }
+        await refreshUnreadCount();
+
+        if (!companiesLoadedRef.current) {
+          companiesLoadedRef.current = true;
+          await loadCompanies(true);
         }
       } else {
         setUsage(null);
         setSuppressed([]);
         setSenderSettings({});
+        setUnreadCount(0);
+        companiesLoadedRef.current = false;
       }
     } catch {
       // Handled gracefully
     } finally {
       setSessionLoaded(true);
     }
-  }, []);
+  }, [loadCompanies, refreshUnreadCount]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -185,17 +236,20 @@ export default function Home() {
       const tab = params.get("tab");
       const gmail = params.get("gmail");
       const gmailError = params.get("gmail_error");
+      const authError = params.get("auth_error");
 
       if (tab === "settings" || gmailError) {
         setActiveTab("settings");
+      } else if (["dashboard", "leads", "inbox", "sent", "followups"].includes(tab)) {
+        setActiveTab(tab);
       } else if (tab === "workspace") {
-        setActiveTab("workspace");
+        setActiveTab("leads");
       }
 
       if (gmail === "connected") {
         setOauthNotice({
           type: "success",
-          message: "Gmail account connected successfully. You can now send emails directly.",
+          message: "Gmail account connected successfully. Sending and reply sync are now enabled.",
         });
       } else if (gmailError) {
         setOauthNotice({
@@ -205,7 +259,15 @@ export default function Home() {
             "Could not connect your Gmail account. Please try again.",
         });
       }
-      if (tab || gmail || gmailError) {
+
+      if (authError) {
+        setAuthNotice(
+          OAUTH_ERROR_MESSAGES[authError] ||
+            "Google sign-in could not be completed. Please try again."
+        );
+      }
+
+      if (tab || gmail || gmailError || authError) {
         window.history.replaceState({}, "", "/");
       }
     }
@@ -231,8 +293,50 @@ export default function Home() {
     };
   }
 
+  function navigateTo(tabKey) {
+    setActiveConversationId(null);
+    setActiveTab(tabKey);
+    setMobileNavOpen(false);
+  }
+
+  function openConversation(id) {
+    setReturnTabAfterConv(activeTab === "dashboard" ? "inbox" : activeTab);
+    setActiveConversationId(id);
+    setMobileNavOpen(false);
+  }
+
+  async function syncInbox() {
+    setSyncingInbox(true);
+    try {
+      const res = await fetch("/api/gmail/sync", {
+        method: "POST",
+        headers: authHeaders(),
+        credentials: "include",
+      });
+      const data = await parseResponse(res);
+      if (!res.ok) {
+        if (data.needsScopeUpgrade) {
+          setGmailStatus((g) => ({ ...g, needsScopeUpgrade: true }));
+        }
+        pushToast(data.detail || "Gmail sync failed.", "error");
+        return;
+      }
+      if (typeof data.unreadCount === "number") setUnreadCount(data.unreadCount);
+      pushToast(
+        data.newReplies > 0
+          ? `Synced ${data.newReplies} new ${data.newReplies === 1 ? "reply" : "replies"}!`
+          : `Inbox up to date (${data.syncedThreads || 0} threads checked).`
+      );
+    } catch {
+      pushToast("Could not sync inbox. Please try again.", "error");
+    } finally {
+      setSyncingInbox(false);
+    }
+  }
+
   async function signInWithGoogle() {
-    window.location.assign("/api/auth/google?intent=login&tab=workspace");
+    setAuthNotice(null);
+    window.location.assign("/api/auth/google?intent=login&tab=dashboard");
   }
 
   async function connectGmail() {
@@ -280,6 +384,13 @@ export default function Home() {
     setLeads([]);
     setEmails({});
     setSentIds({});
+    setStats(null);
+    setSel(null);
+    setCheckedIds([]);
+    setFileName("");
+    setImportSummary(null);
+    setActiveConversationId(null);
+    companiesLoadedRef.current = false;
     pushToast("Signed out");
   }
 
@@ -297,6 +408,11 @@ export default function Home() {
       setLeads([]);
       setEmails({});
       setSentIds({});
+      setStats(null);
+      setSel(null);
+      setCheckedIds([]);
+      setActiveConversationId(null);
+      companiesLoadedRef.current = false;
       pushToast("Your MailCompass account has been deleted.");
     }
   }
@@ -367,29 +483,75 @@ export default function Home() {
   }
 
   async function handleFileUpload(file) {
+    if (!file) return;
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    if (!["csv", "xlsx", "xls"].includes(ext)) {
+      const msg = "Invalid file format. Please upload a .csv, .xlsx, or .xls file.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+    if (file.size === 0) {
+      const msg = "The selected file is empty.";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      const msg = "File is too large (maximum 10 MB allowed).";
+      setErr(msg);
+      pushToast(msg, "error");
+      return;
+    }
+
     setUploading(true);
     setErr("");
+    setImportSummary(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
       const r = await fetch("/api/upload", { method: "POST", body: fd });
       const j = await parseResponse(r);
-      if (!r.ok) throw new Error(j.detail || "Upload failed");
-      setLeads(j.leads || []);
-      setStats(j.stats || null);
-      setFileName(file.name);
-      setEmails({});
-      setSentIds({});
-      const first = (j.leads || []).find((l) => l.email) || j.leads?.[0];
-      setSel(first ? first.id : null);
-      await persistWorkspace({
-        fileName: file.name,
-        leads: j.leads || [],
-        stats: j.stats || null,
-        emails: {},
-        sentIds: {},
+      if (!r.ok) throw new Error(j.detail || "Could not parse uploaded file.");
+
+      const parsedRows = Array.isArray(j.leads) ? j.leads : [];
+      if (parsedRows.length === 0) {
+        throw new Error("The uploaded file contains no company rows.");
+      }
+
+      const impRes = await fetch("/api/companies", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ rows: parsedRows }),
       });
-      pushToast(`Imported ${(j.leads || []).length} leads from ${file.name}`);
+      const imp = await parseResponse(impRes);
+      if (!impRes.ok) {
+        if (impRes.status === 401) await refreshAccountState();
+        throw new Error(imp.detail || "Failed to save imported companies.");
+      }
+
+      const hydrated = hydrateCompanies(imp.companies || []);
+      setLeads(hydrated.leads);
+      setEmails(hydrated.emails);
+      setSentIds(hydrated.sentIds);
+      setStats(hydrated.stats);
+      setFileName(file.name);
+      const first = hydrated.leads.find((l) => l.email) || hydrated.leads[0];
+      setSel(first ? first.id : null);
+
+      const summary = {
+        fileName: file.name,
+        totalRows: imp.totalRows ?? parsedRows.length,
+        imported: imp.imported ?? 0,
+        skipped: imp.skipped ?? 0,
+        duplicates: imp.duplicates ?? 0,
+        invalid: imp.invalid ?? 0,
+      };
+      setImportSummary(summary);
+      pushToast(
+        `Imported ${summary.imported} of ${summary.totalRows} rows from ${file.name}`
+      );
     } catch (x) {
       setErr(x.message);
       pushToast(x.message, "error");
@@ -402,16 +564,51 @@ export default function Home() {
     const q = search.trim().toLowerCase();
     return leads.filter((l) => {
       if (filter === "email" && !l.email) return false;
+      if (filter === "pending" && (emails[l.id] || sentIds[l.id])) return false;
       if (filter === "drafted" && !emails[l.id]) return false;
       if (filter === "sent" && !sentIds[l.id]) return false;
       if (!q) return true;
       return (
         (l.name || "").toLowerCase().includes(q) ||
         (l.email || "").toLowerCase().includes(q) ||
-        (l.address || "").toLowerCase().includes(q)
+        (l.address || "").toLowerCase().includes(q) ||
+        (l.contact_name || "").toLowerCase().includes(q)
       );
     });
   }, [leads, filter, search, emails, sentIds]);
+
+  const persistGeneratedEmail = useCallback(
+    async (companyId, mailObj, explicitStatus) => {
+      if (!companyId || !mailObj) return;
+      const nextStatus =
+        explicitStatus ||
+        (mailObj.no_fit || mailObj.matched_offer === "no_fit"
+          ? "no_fit"
+          : mailObj.needs_review || mailObj.status === "needs_review"
+          ? "needs_review"
+          : "drafted");
+      try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}`, {
+          method: "PATCH",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
+          body: JSON.stringify({
+            subject: mailObj.subject || "",
+            body: mailObj.body || "",
+            meta: mailObj,
+            status: nextStatus,
+          }),
+        });
+        if (res.status === 404) {
+          pushToast("This company record has expired and was removed.", "error");
+          await loadCompanies();
+        }
+      } catch {
+        // Non-fatal
+      }
+    },
+    [csrfToken, loadCompanies, pushToast]
+  );
 
   async function generateOne(lead) {
     if (!lead) return;
@@ -429,11 +626,8 @@ export default function Home() {
       });
       const j = await parseResponse(r);
       if (!r.ok) throw new Error(j.detail || "Generation failed");
-      setEmails((e) => {
-        const nextEmails = { ...e, [lead.id]: j };
-        persistWorkspace({ fileName, leads, stats, emails: nextEmails, sentIds });
-        return nextEmails;
-      });
+      setEmails((e) => ({ ...e, [lead.id]: j }));
+      await persistGeneratedEmail(lead.id, j);
       pushToast(`Draft ready for ${lead.name || lead.email}`);
     } catch (x) {
       setErr(x.message);
@@ -456,23 +650,27 @@ export default function Home() {
     setBatchProgress(null);
   }
 
-  function patchEmail(id, patch) {
+  function patchEmail(id, fieldOrPatch, maybeValue) {
+    const patch =
+      typeof fieldOrPatch === "string"
+        ? { [fieldOrPatch]: maybeValue }
+        : fieldOrPatch || {};
     setEmails((prev) => {
-      const nextEmails = {
-        ...prev,
-        [id]: { ...(prev[id] || {}), ...patch },
-      };
-      persistWorkspace({ fileName, leads, stats, emails: nextEmails, sentIds });
-      return nextEmails;
+      const nextMail = { ...(prev[id] || {}), ...patch };
+      if (patchTimersRef.current[id]) clearTimeout(patchTimersRef.current[id]);
+      patchTimersRef.current[id] = setTimeout(() => {
+        persistGeneratedEmail(id, nextMail, sentIds[id] ? "sent" : undefined);
+      }, 600);
+      return { ...prev, [id]: nextMail };
     });
   }
 
-  async function sendEmail(lead) {
-    const mail = emails[lead.id];
+  async function sendEmail(lead, mailArg, options = {}) {
+    const mail = mailArg || emails[lead.id];
     if (!mail || !lead.email) return;
     if (!gmailStatus?.connected) {
       pushToast("Connect Gmail in Settings before sending.", "error");
-      setActiveTab("settings");
+      navigateTo("settings");
       return;
     }
     setSending((s) => ({ ...s, [lead.id]: true }));
@@ -484,28 +682,143 @@ export default function Home() {
         credentials: "include",
         body: JSON.stringify({
           to: lead.email,
+          cc: options.cc || [],
+          bcc: options.bcc || [],
+          replyTo: options.replyTo || "",
+          attachments: options.attachments || [],
+          includeUnsubscribe: Boolean(options.includeUnsubscribe),
           subject: mail.subject,
           body: formatFullEmail(mail),
+          companyId: lead.id,
+          companyName: lead.name || lead.company_name || "",
+          companyWebsite: lead.website || "",
+          recipientName: lead.contact_name || lead.name || "",
           recipientId: String(lead.id),
         }),
       });
       const j = await parseResponse(r);
       if (!r.ok) {
         if (r.status === 401 || r.status === 403) await refreshAccountState();
+        if (j.code === "company_expired") await loadCompanies();
         throw new Error(j.detail || "Send failed");
       }
-      setSentIds((s) => {
-        const nextSent = { ...s, [lead.id]: true };
-        persistWorkspace({ fileName, leads, stats, emails, sentIds: nextSent });
-        return nextSent;
-      });
-      pushToast(`Sent email to ${lead.email}`);
+      setSentIds((s) => ({ ...s, [lead.id]: true }));
+      pushToast(`Sent email to ${lead.email} (saved in Sent Emails)`);
       await refreshAccountState();
     } catch (x) {
       setErr(x.message);
       pushToast(x.message, "error");
     } finally {
       setSending((s) => ({ ...s, [lead.id]: false }));
+    }
+  }
+
+  function requestDeleteOne(company) {
+    if (!company) return;
+    setConfirmDialog({
+      title: "Delete company?",
+      message: `Permanently delete "${company.name || company.email}" and its unsent draft? Sent emails and conversation history will remain intact.`,
+      confirmLabel: "Delete company",
+      onConfirm: async () => {
+        const res = await fetch(`/api/companies/${encodeURIComponent(company.id)}`, {
+          method: "DELETE",
+          headers: authHeaders(),
+          credentials: "include",
+        });
+        if (!res.ok) {
+          const data = await parseResponse(res);
+          throw new Error(data.detail || "Failed to delete company.");
+        }
+        await loadCompanies();
+        pushToast(`Deleted ${company.name || company.email}`);
+      },
+    });
+  }
+
+  function requestDeleteSelected() {
+    if (checkedIds.length === 0) return;
+    const count = checkedIds.length;
+    const idsToDelete = [...checkedIds];
+    setConfirmDialog({
+      title: `Delete ${count} selected ${count === 1 ? "company" : "companies"}?`,
+      message: `This will delete ${count} selected imported ${count === 1 ? "company" : "companies"} and unsent drafts. Sent emails and conversation history will remain available.`,
+      confirmLabel: `Delete ${count}`,
+      onConfirm: async () => {
+        const res = await fetch("/api/companies/bulk-delete", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
+          body: JSON.stringify({ ids: idsToDelete }),
+        });
+        if (!res.ok) {
+          const data = await parseResponse(res);
+          throw new Error(data.detail || "Failed to delete selected companies.");
+        }
+        setCheckedIds([]);
+        await loadCompanies();
+        pushToast(`Deleted ${count} selected ${count === 1 ? "company" : "companies"}`);
+      },
+    });
+  }
+
+  function requestClearImportedData() {
+    setConfirmDialog({
+      title: "Clear Imported Data?",
+      message:
+        "This will permanently delete your imported company records and unsent generated emails. Your sent emails, received replies, conversations, and follow-up history will remain available.",
+      confirmLabel: "Clear Imported Data",
+      onConfirm: async () => {
+        const res = await fetch("/api/companies", {
+          method: "DELETE",
+          headers: authHeaders(),
+          credentials: "include",
+        });
+        if (!res.ok) {
+          const data = await parseResponse(res);
+          throw new Error(data.detail || "Failed to clear imported data.");
+        }
+        setLeads([]);
+        setStats(null);
+        setFileName("");
+        setEmails({});
+        setSentIds({});
+        setSel(null);
+        setCheckedIds([]);
+        setImportSummary(null);
+        pushToast("Imported company data cleared. Sent emails & replies remain intact.");
+      },
+    });
+  }
+
+  async function runConfirmedAction() {
+    if (!confirmDialog?.onConfirm) return;
+    setConfirmBusy(true);
+    setErr("");
+    try {
+      await confirmDialog.onConfirm();
+      setConfirmDialog(null);
+    } catch (e) {
+      setErr(e.message || "Action failed.");
+      pushToast(e.message || "Action failed.", "error");
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  function toggleCheck(id) {
+    setCheckedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAll(visibleIds) {
+    const allSelected =
+      visibleIds.length > 0 && visibleIds.every((id) => checkedIds.includes(id));
+    if (allSelected) {
+      const visibleSet = new Set(visibleIds);
+      setCheckedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setCheckedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
     }
   }
 
@@ -523,6 +836,45 @@ export default function Home() {
   if (!authenticated) {
     return (
       <>
+        {authNotice && (
+          <div
+            role="alert"
+            style={{
+              position: "fixed",
+              top: 16,
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 60,
+              background: "#FEF2F2",
+              border: "1px solid #FECACA",
+              color: "#991B1B",
+              padding: "10px 16px",
+              borderRadius: 8,
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              fontSize: 13.5,
+              boxShadow: "0 4px 12px rgba(0,0,0,0.08)",
+              maxWidth: "92vw",
+            }}
+          >
+            <span>{authNotice}</span>
+            <button
+              type="button"
+              onClick={() => setAuthNotice(null)}
+              aria-label="Dismiss authentication error"
+              style={{
+                background: "transparent",
+                border: 0,
+                cursor: "pointer",
+                color: "#991B1B",
+                display: "flex",
+              }}
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
         <LandingPage onSignIn={signInWithGoogle} />
         {toasts.length > 0 && (
           <div className="toast-wrap" aria-live="polite">
@@ -545,16 +897,26 @@ export default function Home() {
   const unDraftedCount = filteredLeads.filter((l) => l.email && !emails[l.id]).length;
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
+    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "#F8FAFC" }}>
+      {/* Top Header */}
+      <header className="topbar" style={{ position: "sticky", top: 0, zIndex: 30 }}>
+        <div className="topbar-inner" style={{ maxWidth: "none", padding: "0 18px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm md:hidden"
+              onClick={() => setMobileNavOpen((o) => !o)}
+              aria-label="Toggle navigation menu"
+            >
+              {mobileNavOpen ? "✕" : "☰"}
+            </button>
             <img
               src="/media/mailcompass-logo.png"
               alt="MailCompass"
-              style={{ height: 28, width: "auto", objectFit: "contain" }}
+              style={{ height: 28, width: "auto", objectFit: "contain", cursor: "pointer" }}
+              onClick={() => navigateTo("dashboard")}
             />
-            {fileName && (
+            {fileName && activeTab === "leads" && !activeConversationId && (
               <>
                 <span className="brand-sep">/</span>
                 <span className="brand-file">{fileName}</span>
@@ -563,7 +925,7 @@ export default function Home() {
           </div>
 
           <div className="topbar-right">
-            {stats && activeTab === "workspace" && (
+            {stats && activeTab === "leads" && !activeConversationId && (
               <div className="summary-line tabular">
                 <span>
                   <strong>{stats.with_email}</strong> of {stats.total} with email
@@ -583,34 +945,7 @@ export default function Home() {
               </div>
             )}
 
-            <nav className="nav-tabs" aria-label="Primary navigation">
-              <button
-                type="button"
-                className={`nav-tab${activeTab === "workspace" ? " active" : ""}`}
-                onClick={() => setActiveTab("workspace")}
-              >
-                Workspace
-              </button>
-              <button
-                type="button"
-                className={`nav-tab${activeTab === "settings" ? " active" : ""}`}
-                onClick={() => setActiveTab("settings")}
-              >
-                <span
-                  className="dot"
-                  style={{
-                    background: gmailStatus?.connected
-                      ? "var(--green)"
-                      : gmailStatus?.needsReconnect
-                      ? "var(--amber)"
-                      : "#d1d5db",
-                  }}
-                />
-                Settings
-              </button>
-            </nav>
-
-            {leads.length > 0 && activeTab === "workspace" && (
+            {leads.length > 0 && activeTab === "leads" && !activeConversationId && (
               <>
                 <input
                   id="header-file-input"
@@ -636,7 +971,7 @@ export default function Home() {
                   }
                 >
                   <UploadIcon size={14} />
-                  {uploading ? "Uploading…" : "Import another"}
+                  {uploading ? "Uploading…" : "Import Excel/CSV"}
                 </label>
               </>
             )}
@@ -644,154 +979,416 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="main-container">
-        {err && (
-          <div className="alert-bar" role="alert">
-            <span>{err}</span>
+      <div style={{ display: "flex", flex: 1, minHeight: 0, position: "relative" }}>
+        {/* Responsive Sidebar */}
+        <aside
+          className={`${mobileNavOpen ? "flex" : "hidden"} md:flex`}
+          style={{
+            width: 220,
+            flexShrink: 0,
+            background: "#fff",
+            borderRight: "1px solid #E2E8F0",
+            flexDirection: "column",
+            padding: "14px 10px",
+            gap: 4,
+            ...(mobileNavOpen
+              ? {
+                  position: "fixed",
+                  top: 56,
+                  bottom: 0,
+                  left: 0,
+                  zIndex: 40,
+                  boxShadow: "0 10px 30px rgba(0,0,0,0.12)",
+                }
+              : {}),
+          }}
+          aria-label="Sidebar navigation"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = !activeConversationId && activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => navigateTo(item.key)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  width: "100%",
+                  padding: "9px 12px",
+                  borderRadius: 8,
+                  border: 0,
+                  cursor: "pointer",
+                  fontSize: 13.5,
+                  fontWeight: isActive ? 600 : 500,
+                  background: isActive ? "#EFF6FF" : "transparent",
+                  color: isActive ? "#1D4ED8" : "#334155",
+                  textAlign: "left",
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  {item.key === "settings" && (
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        background: gmailStatus?.connected
+                          ? "#16A34A"
+                          : gmailStatus?.needsReconnect
+                          ? "#D97706"
+                          : "#CBD5E1",
+                      }}
+                    />
+                  )}
+                  {item.label}
+                </span>
+                {item.key === "inbox" && unreadCount > 0 && (
+                  <span
+                    className="tabular"
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      background: "#16A34A",
+                      color: "#fff",
+                      borderRadius: 999,
+                      padding: "1px 7px",
+                    }}
+                  >
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <div style={{ marginTop: "auto", padding: "12px 10px 4px", borderTop: "1px solid #F1F5F9", fontSize: 12, color: "#64748B" }}>
+            <div style={{ fontWeight: 500, color: "#0F172A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {user?.name || user?.email}
+            </div>
+            <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontSize: 11 }}>
+              {user?.email}
+            </div>
             <button
               type="button"
-              className="clear-btn"
-              onClick={() => setErr("")}
-              aria-label="Dismiss error"
+              onClick={handleLogout}
+              className="link-btn"
+              style={{ fontSize: 12, marginTop: 8, padding: 0, color: "#475569" }}
             >
-              <CloseIcon size={14} />
+              Sign out
             </button>
           </div>
-        )}
+        </aside>
 
-        {activeTab === "settings" ? (
-          <SettingsTab
-            authenticated={authenticated}
-            user={user}
-            settings={senderSettings}
-            gmailStatus={gmailStatus}
-            usage={usage}
-            suppressed={suppressed}
-            oauthNotice={oauthNotice}
-            onClearOauthNotice={() => setOauthNotice(null)}
-            onConnectGmail={connectGmail}
-            onDisconnectGmail={disconnectGmail}
-            onVerifyGmail={refreshAccountState}
-            onLogout={handleLogout}
-            onDeleteAccount={handleDeleteAccount}
-            onSave={saveSettings}
-            onCleanupLegacy={cleanupLegacySettings}
-            onResetAll={resetAllSettings}
-            onMergeSuppressions={mergeSuppressions}
-            onAddSuppression={addSuppression}
-            onRemoveSuppression={removeSuppression}
-            onBackToWorkspace={() => setActiveTab("workspace")}
-            versionInfo={versionInfo}
-            csrfToken={csrfToken}
-          />
-        ) : leads.length === 0 ? (
-          <UploadHero onFileSelect={handleFileUpload} uploading={uploading} />
-        ) : (
-          <div className="workspace-frame">
-            <div className="toolbar">
-              <div className="toolbar-left">
-                <span className="toolbar-label">Instructions</span>
-                <input
-                  type="text"
-                  className="input toolbar-input"
-                  placeholder="Optional tone or offer instructions for drafts…"
-                  value={extra}
-                  onChange={(e) => setExtra(e.target.value)}
-                />
-                <div className="preset-group">
-                  {PRESETS.map((p) => (
+        {/* Main Content */}
+        <main style={{ flex: 1, minWidth: 0, padding: 20, maxWidth: 1400, margin: "0 auto", width: "100%" }}>
+          {err && (
+            <div className="alert-bar" role="alert">
+              <span>{err}</span>
+              <button
+                type="button"
+                className="clear-btn"
+                onClick={() => setErr("")}
+                aria-label="Dismiss error"
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          )}
+
+          {activeConversationId ? (
+            <ConversationView
+              conversationId={activeConversationId}
+              csrfToken={csrfToken}
+              senderSettings={senderSettings}
+              gmailStatus={gmailStatus}
+              onBack={() => navigateTo(returnTabAfterConv)}
+              onToast={pushToast}
+              onRefreshCounts={refreshUnreadCount}
+              onOpenSettings={() => navigateTo("settings")}
+            />
+          ) : activeTab === "dashboard" ? (
+            <DashboardOverview
+              onNavigate={navigateTo}
+              onOpenConversation={openConversation}
+              onSyncInbox={syncInbox}
+              syncing={syncingInbox}
+              gmailStatus={gmailStatus}
+              onReconnectGmail={connectGmail}
+            />
+          ) : activeTab === "inbox" ? (
+            <SentInboxView
+              mode="inbox"
+              csrfToken={csrfToken}
+              gmailStatus={gmailStatus}
+              syncing={syncingInbox}
+              onSyncInbox={syncInbox}
+              onReconnectGmail={connectGmail}
+              onOpenConversation={openConversation}
+              onUnreadChange={setUnreadCount}
+            />
+          ) : activeTab === "sent" ? (
+            <SentInboxView
+              mode="sent"
+              csrfToken={csrfToken}
+              gmailStatus={gmailStatus}
+              syncing={syncingInbox}
+              onSyncInbox={syncInbox}
+              onReconnectGmail={connectGmail}
+              onOpenConversation={openConversation}
+              onBulkFollowup={(selectedConvs) => {
+                setPreselectedFollowups(selectedConvs);
+                navigateTo("followups");
+              }}
+              onUnreadChange={setUnreadCount}
+            />
+          ) : activeTab === "followups" ? (
+            <FollowupsView
+              csrfToken={csrfToken}
+              senderSettings={senderSettings}
+              preselected={preselectedFollowups}
+              onClearPreselected={() => setPreselectedFollowups(null)}
+              onOpenConversation={openConversation}
+              onToast={pushToast}
+              onRefreshCounts={refreshUnreadCount}
+            />
+          ) : activeTab === "settings" ? (
+            <SettingsTab
+              authenticated={authenticated}
+              user={user}
+              settings={senderSettings}
+              gmailStatus={gmailStatus}
+              usage={usage}
+              suppressed={suppressed}
+              oauthNotice={oauthNotice}
+              onClearOauthNotice={() => setOauthNotice(null)}
+              onConnectGmail={connectGmail}
+              onDisconnectGmail={disconnectGmail}
+              onVerifyGmail={refreshAccountState}
+              onLogout={handleLogout}
+              onDeleteAccount={handleDeleteAccount}
+              onSave={saveSettings}
+              onCleanupLegacy={cleanupLegacySettings}
+              onResetAll={resetAllSettings}
+              onMergeSuppressions={mergeSuppressions}
+              onAddSuppression={addSuppression}
+              onRemoveSuppression={removeSuppression}
+              onBackToWorkspace={() => navigateTo("leads")}
+              versionInfo={versionInfo}
+              csrfToken={csrfToken}
+            />
+          ) : leads.length === 0 ? (
+            <UploadHero onFileSelect={handleFileUpload} uploading={uploading} />
+          ) : (
+            <div className="workspace-frame">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: "8px 14px",
+                  background: "#F8FAFC",
+                  borderBottom: "1px solid var(--border, #e5e7eb)",
+                  fontSize: 12.5,
+                  color: "var(--ink-muted, #64748b)",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  Imported company data is automatically deleted 24 hours after import. Sent emails &amp; conversations stay permanently.
+                </span>
+                {importSummary && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                    <span>
+                      <strong>{importSummary.fileName}:</strong>{" "}
+                      {importSummary.totalRows} rows ·{" "}
+                      <strong>{importSummary.imported}</strong> imported ·{" "}
+                      {importSummary.skipped} skipped ·{" "}
+                      {importSummary.duplicates} duplicates ·{" "}
+                      {importSummary.invalid} invalid
+                    </span>
                     <button
-                      key={p.label}
                       type="button"
-                      className="preset-btn"
-                      onClick={() =>
-                        setExtra((prev) => (prev.trim() ? `${prev.trim()}; ${p.text}` : p.text))
-                      }
+                      className="clear-btn"
+                      onClick={() => setImportSummary(null)}
+                      aria-label="Dismiss import summary"
                     >
-                      + {p.label}
+                      <CloseIcon size={12} />
                     </button>
-                  ))}
-                </div>
+                  </span>
+                )}
               </div>
-              <div className="toolbar-actions" style={{ display: "flex", gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={async () => {
-                    await fetch("/api/workspace", {
-                      method: "DELETE",
-                      headers: authHeaders(),
-                      credentials: "include",
-                    }).catch(() => {});
-                    setLeads([]);
-                    setStats(null);
-                    setFileName("");
-                    setEmails({});
-                    setSentIds({});
-                    setSel(null);
-                  }}
-                >
-                  Clear sheet
-                </button>
-                {batchProgress ? (
+
+              <div className="toolbar">
+                <div className="toolbar-left">
+                  <span className="toolbar-label">Instructions</span>
+                  <input
+                    type="text"
+                    className="input toolbar-input"
+                    placeholder="Optional tone or offer instructions for drafts…"
+                    value={extra}
+                    onChange={(e) => setExtra(e.target.value)}
+                  />
+                  <div className="preset-group">
+                    {PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className="preset-btn"
+                        onClick={() =>
+                          setExtra((prev) =>
+                            prev.trim() ? `${prev.trim()}; ${p.text}` : p.text
+                          )
+                        }
+                      >
+                        + {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="toolbar-actions" style={{ display: "flex", gap: 8 }}>
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
-                    onClick={() => {
-                      stopBatchRef.current = true;
-                    }}
+                    onClick={requestClearImportedData}
                   >
-                    <SpinnerIcon size={13} />
-                    Stop ({batchProgress.done}/{batchProgress.total})
+                    Clear Imported Data
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={unDraftedCount === 0}
-                    onClick={generateAll}
-                  >
-                    Draft {unDraftedCount} remaining
-                  </button>
-                )}
+                  {batchProgress ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => {
+                        stopBatchRef.current = true;
+                      }}
+                    >
+                      <SpinnerIcon size={13} />
+                      Stop ({batchProgress.done}/{batchProgress.total})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={unDraftedCount === 0}
+                      onClick={generateAll}
+                    >
+                      Draft {unDraftedCount} remaining
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="split-pane" data-mobile-pane={mobilePane}>
+                <LeadList
+                  leads={filteredLeads}
+                  selectedId={sel}
+                  onSelect={(id) => {
+                    setSel(id);
+                    setMobilePane("composer");
+                  }}
+                  checkedIds={checkedIds}
+                  onToggleCheck={toggleCheck}
+                  onToggleSelectAll={toggleSelectAll}
+                  onDeleteOne={requestDeleteOne}
+                  onDeleteSelected={requestDeleteSelected}
+                  emails={emails}
+                  busy={busy}
+                  sentIds={sentIds}
+                  filter={filter}
+                  onFilterChange={setFilter}
+                  search={search}
+                  onSearchChange={setSearch}
+                />
+
+                <ComposerPanel
+                  lead={activeLead}
+                  mail={activeMail}
+                  isBusy={activeLead ? Boolean(busy[activeLead.id]) : false}
+                  isSent={activeLead ? Boolean(sentIds[activeLead.id]) : false}
+                  isSending={activeLead ? Boolean(sending[activeLead.id]) : false}
+                  gmailStatus={gmailStatus}
+                  onOpenSettings={() => navigateTo("settings")}
+                  onBackToList={() => setMobilePane("list")}
+                  onGenerate={generateOne}
+                  onPatch={patchEmail}
+                  onSend={sendEmail}
+                  onDelete={requestDeleteOne}
+                  onCopySuccess={() => pushToast("Copied to clipboard")}
+                />
               </div>
             </div>
+          )}
+        </main>
+      </div>
 
-            <div className="split-pane" data-mobile-pane={mobilePane}>
-              <LeadList
-                leads={filteredLeads}
-                selectedId={sel}
-                onSelect={(id) => {
-                  setSel(id);
-                  setMobilePane("composer");
-                }}
-                emails={emails}
-                busy={busy}
-                sentIds={sentIds}
-                filter={filter}
-                onFilterChange={setFilter}
-                search={search}
-                onSearchChange={setSearch}
-              />
-
-              <ComposerPanel
-                lead={activeLead}
-                mail={activeMail}
-                isBusy={activeLead ? Boolean(busy[activeLead.id]) : false}
-                isSent={activeLead ? Boolean(sentIds[activeLead.id]) : false}
-                isSending={activeLead ? Boolean(sending[activeLead.id]) : false}
-                gmailStatus={gmailStatus}
-                onOpenSettings={() => setActiveTab("settings")}
-                onBackToList={() => setMobilePane("list")}
-                onGenerate={generateOne}
-                onPatch={patchEmail}
-                onSend={sendEmail}
-                onCopySuccess={() => pushToast("Copied to clipboard")}
-              />
+      {confirmDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-dialog-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 100,
+            padding: 16,
+          }}
+          onClick={() => !confirmBusy && setConfirmDialog(null)}
+        >
+          <div
+            style={{
+              background: "#fff",
+              borderRadius: 12,
+              maxWidth: 420,
+              width: "100%",
+              padding: 24,
+              boxShadow: "0 20px 50px rgba(15,23,42,0.2)",
+              border: "1px solid #e2e8f0",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              id="confirm-dialog-title"
+              style={{ margin: "0 0 8px", fontSize: 17, fontWeight: 600 }}
+            >
+              {confirmDialog.title}
+            </h3>
+            <p
+              style={{
+                margin: "0 0 20px",
+                fontSize: 13.5,
+                lineHeight: 1.5,
+                color: "#475569",
+              }}
+            >
+              {confirmDialog.message}
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={confirmBusy}
+                onClick={runConfirmedAction}
+              >
+                {confirmBusy ? "Deleting…" : confirmDialog.confirmLabel || "Confirm"}
+              </button>
             </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
 
       {toasts.length > 0 && (
         <div className="toast-wrap" aria-live="polite">

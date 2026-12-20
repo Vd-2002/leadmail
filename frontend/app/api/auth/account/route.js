@@ -3,6 +3,7 @@ import { deleteUserAccount } from "../../../../lib/db";
 import { disconnectGmail } from "../../../../lib/oauth";
 import {
   SESSION_COOKIE_NAME,
+  clearCookie,
   destroySession,
   requireAuth,
 } from "../../../../lib/session";
@@ -27,7 +28,7 @@ export async function DELETE(request) {
     await destroySession(sid);
 
     const res = NextResponse.json({ ok: true, deleted: true });
-    res.cookies.delete(SESSION_COOKIE_NAME);
+    clearCookie(res, SESSION_COOKIE_NAME, request);
     return res;
   } catch (err) {
     return NextResponse.json(
